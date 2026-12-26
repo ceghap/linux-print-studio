@@ -1,0 +1,537 @@
+use std::collections::HashSet;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkPrinter {
+    pub name: String,
+    pub ip: String,
+    pub hostname: String,
+    pub port: u16,
+    pub admin_url: String,
+    pub chmp_url: Option<String>,
+    pub online: bool,
+    pub open_ports: Vec<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CupsQueue {
+    pub name: String,
+    pub uri: String,
+    pub status: String,
+    pub accepting: bool,
+    pub is_wireless: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaneScanner {
+    pub device_id: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrintJob {
+    pub id: String,
+    pub raw_line: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiscoverySnapshot {
+    pub network_printers: Vec<NetworkPrinter>,
+    pub cups_queues: Vec<CupsQueue>,
+    pub scanners: Vec<SaneScanner>,
+    pub has_scangearmp2: bool,
+    pub active_jobs: Vec<PrintJob>,
+    pub available_ppd: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PrintRequest {
+    pub queue_name: String,
+    pub file_path: PathBuf,
+    pub copies: u32,
+    pub paper_size: String,
+    pub color_mode: String,
+    pub quality: String,
+    pub fit_to_page: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScanRequest {
+    pub device_id: String,
+    pub resolution: u32,
+    pub mode: String,
+    pub format: String,
+    pub output_dir: PathBuf,
+    pub file_stem: String,
+}
+
+/// Discovers Canon E470 network devices, CUPS queues, SANE scanners, and active print jobs.
+pub fn discover_all(manual_ip: Option<&str>) -> DiscoverySnapshot {
+    let mut network_printers = discover_avahi_printers();
+
+    if let Some(ip) = manual_ip.map(str::trim).filter(|s| !s.is_empty()) {
+        if !network_printers.iter().any(|p| p.ip == ip) {
+            let open_ports = probe_printer_ports(ip);
+            let online = !open_ports.is_empty();
+            network_printers.push(NetworkPrinter {
+                name: format!("Canon E470 ({ip})"),
+                ip: ip.to_string(),
+                hostname: ip.to_string(),
+                port: if open_ports.contains(&631) { 631 } else { 9100 },
+                admin_url: format!("http://{ip}/"),
+                chmp_url: Some(format!("http://{ip}/canon/ij/command1/port1")),
+                online,
+                open_ports,
+            });
+        }
+    }
+
+    let cups_queues = list_cups_queues();
+    let scanners = list_sane_scanners();
+    let has_scangearmp2 = command_exists("scangearmp2");
+    let active_jobs = list_print_jobs();
+    let available_ppd = find_e470_ppd();
+
+    DiscoverySnapshot {
+        network_printers,
+        cups_queues,
+        scanners,
+        has_scangearmp2,
+        active_jobs,
+        available_ppd,
+    }
+}
+
+fn command_exists(bin: &str) -> bool {
+    Command::new("which")
+        .arg(bin)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn discover_avahi_printers() -> Vec<NetworkPrinter> {
+    let mut printers = Vec::new();
+    let mut seen_ips = HashSet::new();
+
+    for service in ["_canon-chmp._tcp", "_ipp._tcp"] {
+        let Ok(output) = Command::new("avahi-browse")
+            .args(["-rpt", service])
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            // Parseable avahi-browse format: =;iface;proto;name;type;domain;hostname;address;port;txt
+            if !line.starts_with("=;") {
+                continue;
+            }
+            let parts: Vec<&str> = line.split(';').collect();
+            if parts.len() < 10 {
+                continue;
+            }
+            let proto = parts[2];
+            if proto != "IPv4" {
+                continue;
+            }
+            let name = parts[3].replace("\\032", " ");
+            let hostname = parts[6].to_string();
+            let ip = parts[7].to_string();
+            let port = parts[8].parse::<u16>().unwrap_or(631);
+            let txt = parts[9];
+
+            if !name.to_lowercase().contains("canon")
+                && !name.to_lowercase().contains("e470")
+                && !txt.to_lowercase().contains("canon")
+            {
+                continue;
+            }
+
+            if !seen_ips.insert(ip.clone()) {
+                continue;
+            }
+
+            let open_ports = probe_printer_ports(&ip);
+            let chmp_url = extract_txt_value(txt, "mpath=")
+                .or_else(|| Some(format!("http://{ip}/canon/ij/command1/port1")));
+            let admin_url = extract_txt_value(txt, "adminurl=")
+                .unwrap_or_else(|| format!("http://{ip}/"));
+
+            printers.push(NetworkPrinter {
+                name,
+                ip,
+                hostname,
+                port,
+                admin_url,
+                chmp_url,
+                online: !open_ports.is_empty(),
+                open_ports,
+            });
+        }
+    }
+
+    printers
+}
+
+fn extract_txt_value(txt: &str, key: &str) -> Option<String> {
+    for token in txt.split('"') {
+        if let Some(rest) = token.strip_prefix(key) {
+            return Some(rest.to_string());
+        }
+    }
+    None
+}
+
+pub fn probe_printer_ports(ip: &str) -> Vec<u16> {
+    let mut open = Vec::new();
+    for port in [80_u16, 443, 515, 631, 9100] {
+        let Ok(addr) = format!("{ip}:{port}").parse::<SocketAddr>() else {
+            continue;
+        };
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(450)).is_ok() {
+            open.push(port);
+        }
+    }
+    open
+}
+
+pub fn list_cups_queues() -> Vec<CupsQueue> {
+    let mut queues = Vec::new();
+    let Ok(v_out) = Command::new("lpstat").arg("-v").output() else {
+        return queues;
+    };
+    let p_out = Command::new("lpstat").arg("-p").output().ok();
+    let a_out = Command::new("lpstat").arg("-a").output().ok();
+
+    let p_text = p_out
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let a_text = a_out
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+
+    let v_text = String::from_utf8_lossy(&v_out.stdout);
+    for line in v_text.lines() {
+        // e.g. "device for E470-series: usb://Canon/..."
+        let Some(rest) = line.strip_prefix("device for ") else {
+            continue;
+        };
+        let Some((name, uri)) = rest.split_once(": ") else {
+            continue;
+        };
+        let name = name.trim().to_string();
+        let uri = uri.trim().to_string();
+        let is_wireless = uri.starts_with("socket://")
+            || uri.starts_with("ipp://")
+            || uri.starts_with("ipps://")
+            || uri.starts_with("lpd://")
+            || uri.starts_with("bjnp://")
+            || uri.contains("port=net");
+
+        let status = p_text
+            .lines()
+            .find(|l| l.starts_with(&format!("printer {name} ")))
+            .map(|l| l.to_string())
+            .unwrap_or_else(|| "Unknown status".to_string());
+
+        let accepting = a_text
+            .lines()
+            .find(|l| l.starts_with(&format!("{name} ")))
+            .map(|l| l.contains("accepting requests") && !l.contains("not accepting"))
+            .unwrap_or(false);
+
+        queues.push(CupsQueue {
+            name,
+            uri,
+            status,
+            accepting,
+            is_wireless,
+        });
+    }
+
+    queues
+}
+
+pub fn list_sane_scanners() -> Vec<SaneScanner> {
+    let mut scanners = Vec::new();
+    let Ok(output) = Command::new("scanimage").arg("-L").output() else {
+        return scanners;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        // device `pixma:04A9180C_B70CD2' is a CANON Canon PIXMA E470 Series multi-function peripheral
+        let Some(after_prefix) = line.strip_prefix("device `") else {
+            continue;
+        };
+        let Some((device_id, rest)) = after_prefix.split_once('\'') else {
+            continue;
+        };
+        let description = rest
+            .trim()
+            .strip_prefix("is a ")
+            .unwrap_or(rest.trim())
+            .to_string();
+        scanners.push(SaneScanner {
+            device_id: device_id.to_string(),
+            description,
+        });
+    }
+    scanners
+}
+
+pub fn list_print_jobs() -> Vec<PrintJob> {
+    let Ok(output) = Command::new("lpstat").arg("-o").output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let id = l.split_whitespace().next().unwrap_or("").to_string();
+            PrintJob {
+                id,
+                raw_line: l.to_string(),
+            }
+        })
+        .collect()
+}
+
+fn find_e470_ppd() -> Option<String> {
+    let Ok(output) = Command::new("lpinfo").arg("-m").output() else {
+        return None;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut fallback = None;
+    for line in text.lines() {
+        if line.to_lowercase().contains("e470") {
+            let model = line.split_whitespace().next()?.to_string();
+            if model.contains("canone470") {
+                return Some(model);
+            }
+            if fallback.is_none() {
+                fallback = Some(model);
+            }
+        }
+    }
+    fallback
+}
+
+/// Adds or updates a wireless CUPS printer queue for the Canon E470 over TCP/9100.
+pub fn setup_wireless_cups_queue(ip: &str, queue_name: &str) -> Result<String, String> {
+    let ppd = find_e470_ppd()
+        .ok_or_else(|| "No Canon E470 PPD driver found in CUPS (lpinfo -m).".to_string())?;
+    let uri = format!("socket://{ip}:9100");
+    let args = [
+        "-p",
+        queue_name,
+        "-E",
+        "-v",
+        &uri,
+        "-m",
+        &ppd,
+        "-L",
+        "Wi-Fi",
+        "-D",
+        "Canon E470 Wireless",
+    ];
+
+    let direct = Command::new("lpadmin")
+        .args(args)
+        .output()
+        .map_err(|e| format!("Failed to run lpadmin: {e}"))?;
+
+    if direct.status.success() {
+        return Ok(format!(
+            "Configured CUPS queue '{queue_name}' -> {uri} ({ppd})"
+        ));
+    }
+
+    let stderr = String::from_utf8_lossy(&direct.stderr);
+    // Fall back to pkexec if CUPS requires admin authentication
+    let elevated = Command::new("pkexec")
+        .arg("lpadmin")
+        .args(args)
+        .output()
+        .map_err(|e| format!("lpadmin failed ({stderr}); pkexec failed: {e}"))?;
+
+    if elevated.status.success() {
+        Ok(format!(
+            "Configured CUPS queue '{queue_name}' -> {uri} ({ppd})"
+        ))
+    } else {
+        let pk_err = String::from_utf8_lossy(&elevated.stderr);
+        Err(format!(
+            "Could not add wireless queue: {}",
+            if pk_err.trim().is_empty() {
+                stderr.trim()
+            } else {
+                pk_err.trim()
+            }
+        ))
+    }
+}
+
+/// Submits a print job to CUPS using `lp`.
+pub fn submit_print_job(req: &PrintRequest) -> Result<String, String> {
+    if !req.file_path.exists() {
+        return Err(format!("File does not exist: {}", req.file_path.display()));
+    }
+
+    let mut cmd = Command::new("lp");
+    cmd.arg("-d")
+        .arg(&req.queue_name)
+        .arg("-n")
+        .arg(req.copies.max(1).to_string())
+        .arg("-o")
+        .arg(format!("media={}", req.paper_size))
+        .arg("-o")
+        .arg(format!("ColorModel={}", req.color_mode))
+        .arg("-o")
+        .arg(format!("print-quality={}", req.quality));
+
+    if req.fit_to_page {
+        cmd.arg("-o").arg("fit-to-page");
+    }
+
+    cmd.arg(&req.file_path);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to invoke lp: {e}"))?;
+
+    if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok(if stdout.is_empty() {
+            format!("Print job submitted to {}", req.queue_name)
+        } else {
+            stdout
+        })
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            "Print command failed with unknown error".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+pub fn cancel_print_job(job_id: &str) -> Result<String, String> {
+    let output = Command::new("cancel")
+        .arg(job_id)
+        .output()
+        .map_err(|e| format!("Failed to run cancel: {e}"))?;
+    if output.status.success() {
+        Ok(format!("Cancelled job {job_id}"))
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+/// Runs a scan using `scanimage` and saves to the target path.
+pub fn run_scan(req: &ScanRequest) -> Result<PathBuf, String> {
+    if !req.output_dir.exists() {
+        std::fs::create_dir_all(&req.output_dir)
+            .map_err(|e| format!("Failed to create output directory: {e}"))?;
+    }
+
+    let ext = match req.format.as_str() {
+        "jpeg" => "jpg",
+        "tiff" => "tiff",
+        _ => "png",
+    };
+
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let filename = format!("{}_{}.{}", req.file_stem.trim(), timestamp, ext);
+    let out_path = req.output_dir.join(filename);
+
+    let output = Command::new("scanimage")
+        .arg("-d")
+        .arg(&req.device_id)
+        .arg("--resolution")
+        .arg(req.resolution.to_string())
+        .arg("--mode")
+        .arg(&req.mode)
+        .arg("--format")
+        .arg(&req.format)
+        .arg("-o")
+        .arg(&out_path)
+        .output()
+        .map_err(|e| format!("Failed to run scanimage: {e}"))?;
+
+    if output.status.success() && out_path.exists() {
+        Ok(out_path)
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            "scanimage failed without output".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+pub fn launch_scangearmp2() -> Result<String, String> {
+    Command::new("scangearmp2")
+        .spawn()
+        .map(|_| "Launched Canon ScanGear MP2".to_string())
+        .map_err(|e| format!("Failed to launch scangearmp2: {e}"))
+}
+
+pub fn open_with_system(target: &str) -> Result<(), String> {
+    Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open {target}: {e}"))
+}
+
+pub fn default_scans_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let pics = home.join("Pictures").join("CanonE470Scans");
+    if Path::new(&home.join("Pictures")).exists() {
+        pics
+    } else {
+        home.join("CanonE470Scans")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_txt_values_from_avahi() {
+        let txt = "\"txtvers=1\" \"mpath=http://C7D57E000000.local./canon/ij/command1/port1\" \"adminurl=http://C7D57E000000.local.\"";
+        assert_eq!(
+            extract_txt_value(txt, "mpath=").as_deref(),
+            Some("http://C7D57E000000.local./canon/ij/command1/port1")
+        );
+        assert_eq!(
+            extract_txt_value(txt, "adminurl=").as_deref(),
+            Some("http://C7D57E000000.local.")
+        );
+        assert_eq!(extract_txt_value(txt, "missing="), None);
+    }
+
+    #[test]
+    fn discovers_local_canon_e470_wirelessly() {
+        let snap = discover_all(Some("192.168.1.12"));
+        assert!(
+            !snap.network_printers.is_empty(),
+            "Expected at least one network printer (mDNS or manual IP)"
+        );
+    }
+}

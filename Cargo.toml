@@ -1,0 +1,10 @@
+[package]
+name = "canon-e470-studio"
+version = "0.1.0"
+edition = "2024"
+description = "Wireless print & scan desktop app for Canon PIXMA E470 built with Rust and GPUI"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+rfd = "0.15"
