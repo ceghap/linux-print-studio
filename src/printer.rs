@@ -37,6 +37,15 @@ pub struct PrintJob {
     pub raw_line: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyStatus {
+    pub name: String,
+    pub available: bool,
+    pub required: bool,
+    pub purpose: String,
+    pub hint: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct DiscoverySnapshot {
     pub network_printers: Vec<NetworkPrinter>,
@@ -45,6 +54,7 @@ pub struct DiscoverySnapshot {
     pub has_scangearmp2: bool,
     pub active_jobs: Vec<PrintJob>,
     pub available_ppd: Option<String>,
+    pub dependencies: Vec<DependencyStatus>,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +104,7 @@ pub fn discover_all(manual_ip: Option<&str>) -> DiscoverySnapshot {
     let has_scangearmp2 = command_exists("scangearmp2");
     let active_jobs = list_print_jobs();
     let available_ppd = find_e470_ppd();
+    let dependencies = check_dependencies(has_scangearmp2, available_ppd.is_some());
 
     DiscoverySnapshot {
         network_printers,
@@ -102,7 +113,61 @@ pub fn discover_all(manual_ip: Option<&str>) -> DiscoverySnapshot {
         has_scangearmp2,
         active_jobs,
         available_ppd,
+        dependencies,
     }
+}
+
+fn check_dependencies(has_scangearmp2: bool, has_ppd: bool) -> Vec<DependencyStatus> {
+    let cups_ready = command_exists("lp")
+        && command_exists("lpstat")
+        && command_exists("lpadmin")
+        && command_exists("lpinfo")
+        && command_exists("cancel");
+
+    vec![
+        DependencyStatus {
+            name: "Avahi (avahi-browse)".to_string(),
+            available: command_exists("avahi-browse"),
+            required: true,
+            purpose: "mDNS wireless printer discovery".to_string(),
+            hint: "Install avahi / avahi-utils and enable avahi-daemon".to_string(),
+        },
+        DependencyStatus {
+            name: "CUPS CLI (lp, lpadmin, lpstat)".to_string(),
+            available: cups_ready,
+            required: true,
+            purpose: "Wireless queue setup and printing".to_string(),
+            hint: "Install cups and enable the cups service".to_string(),
+        },
+        DependencyStatus {
+            name: "Canon E470 PPD".to_string(),
+            available: has_ppd,
+            required: true,
+            purpose: "Printer driver for Canon PIXMA E470".to_string(),
+            hint: "Install cnijfilter2 (Canon IJ driver) or gutenprint".to_string(),
+        },
+        DependencyStatus {
+            name: "SANE (scanimage)".to_string(),
+            available: command_exists("scanimage"),
+            required: true,
+            purpose: "In-app scanning backend".to_string(),
+            hint: "Install sane / sane-utils".to_string(),
+        },
+        DependencyStatus {
+            name: "Canon ScanGear MP2 (scangearmp2)".to_string(),
+            available: has_scangearmp2,
+            required: false,
+            purpose: "Canon CHMP wireless scanning UI".to_string(),
+            hint: "Optional: install scangearmp2 from AUR or Canon Linux drivers".to_string(),
+        },
+        DependencyStatus {
+            name: "xdg-open".to_string(),
+            available: command_exists("xdg-open"),
+            required: false,
+            purpose: "Opening printer Web UI and scan folder".to_string(),
+            hint: "Install xdg-utils".to_string(),
+        },
+    ]
 }
 
 fn command_exists(bin: &str) -> bool {

@@ -8,7 +8,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use printer::{
-    CupsQueue, DiscoverySnapshot, NetworkPrinter, PrintJob, PrintRequest, SaneScanner, ScanRequest,
+    CupsQueue, DependencyStatus, DiscoverySnapshot, NetworkPrinter, PrintJob, PrintRequest,
+    SaneScanner, ScanRequest,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ struct CanonStudioApp {
     has_scangearmp2: bool,
     active_jobs: Vec<PrintJob>,
     available_ppd: Option<String>,
+    dependencies: Vec<DependencyStatus>,
 
     // Print state
     selected_queue: Option<String>,
@@ -78,6 +80,7 @@ impl CanonStudioApp {
             has_scangearmp2: false,
             active_jobs: Vec::new(),
             available_ppd: None,
+            dependencies: Vec::new(),
 
             selected_queue: None,
             selected_file: None,
@@ -118,6 +121,7 @@ impl CanonStudioApp {
         self.has_scangearmp2 = snap.has_scangearmp2;
         self.active_jobs = snap.active_jobs;
         self.available_ppd = snap.available_ppd;
+        self.dependencies = snap.dependencies;
 
         // Auto-select best CUPS queue (prefer wireless & accepting)
         if self.selected_queue.as_ref().is_none_or(|q| {
@@ -825,6 +829,87 @@ impl CanonStudioApp {
                                     ),
                             )
                         }),
+                ),
+            )
+            // System Dependencies Card
+            .child(
+                card("System Dependencies").child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when(self.dependencies.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(0x94a3b8))
+                                    .child("Checking installed Linux printing & scanning tools..."),
+                            )
+                        })
+                        .children(self.dependencies.iter().map(|dep| {
+                            let (badge_label, badge_bg, badge_fg) = if dep.available {
+                                ("Installed", rgb(0x123524), rgb(0x4ade80))
+                            } else if dep.required {
+                                ("Missing", rgb(0x451a1a), rgb(0xf87171))
+                            } else {
+                                ("Optional", rgb(0x27272a), rgb(0xa1a1aa))
+                            };
+                            let subtitle = if dep.available {
+                                dep.purpose.clone()
+                            } else {
+                                format!("{} — {}", dep.purpose, dep.hint)
+                            };
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .p_2p5()
+                                .rounded_md()
+                                .bg(rgb(0x12151c))
+                                .border_1()
+                                .border_color(rgb(0x252b3b))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(rgb(0xf8fafc))
+                                                .child(dep.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(if dep.available {
+                                                    rgb(0x94a3b8)
+                                                } else if dep.required {
+                                                    rgb(0xfca5a5)
+                                                } else {
+                                                    rgb(0x94a3b8)
+                                                })
+                                                .child(subtitle),
+                                        ),
+                                )
+                                .child(pill(badge_label, badge_bg, badge_fg))
+                        }))
+                        .when(
+                            self.dependencies.iter().any(|d| d.required && !d.available),
+                            |d| {
+                                d.child(
+                                    div()
+                                        .mt_1()
+                                        .p_2p5()
+                                        .rounded_md()
+                                        .bg(rgb(0x2a1818))
+                                        .text_xs()
+                                        .text_color(rgb(0xfecaca))
+                                        .child("Some required tools are missing. Run ./scripts/install-deps.sh (or see README.md) to install dependencies for your Linux distro."),
+                                )
+                            },
+                        ),
                 ),
             )
     }
