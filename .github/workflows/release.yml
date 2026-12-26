@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux Release Packages
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GPUI & packaging build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libvulkan-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            rpm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install cargo-deb and cargo-generate-rpm
+        run: |
+          cargo install --locked cargo-deb || true
+          cargo install --locked cargo-generate-rpm || true
+
+      - name: Run unit tests
+        run: cargo test printer::tests::extracts_txt_values_from_avahi
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package .tar.gz archive
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          STAGE="canon-e470-studio-${TAG}-x86_64-linux"
+          mkdir -p "dist/${STAGE}"
+          cp target/release/canon-e470-studio "dist/${STAGE}/"
+          cp assets/canon-e470-studio.desktop "dist/${STAGE}/"
+          cp README.md "dist/${STAGE}/"
+          mkdir -p "dist/${STAGE}/scripts"
+          cp scripts/install-deps.sh "dist/${STAGE}/scripts/"
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Build .deb package
+        run: |
+          cargo deb --no-build
+          cp target/debian/*.deb dist/
+
+      - name: Build .rpm package
+        run: |
+          cargo generate-rpm
+          cp target/generate-rpm/*.rpm dist/
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm

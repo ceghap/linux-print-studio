@@ -22,7 +22,15 @@ Works on **any Linux distribution** (Arch/CachyOS, Ubuntu/Debian, Fedora, openSU
 - SANE (`scanimage`) and optionally Canon `scangearmp2`
 - `xdg-utils` (`xdg-open`) and `polkit` (`pkexec` for CUPS admin prompts)
 
-## Installing Dependencies
+## Installation
+
+### Option 1: Prebuilt Packages (Recommended)
+Download the latest release from the **Releases** page:
+- **Ubuntu / Debian / Mint / Pop!\_OS**: install the `.deb` package (`sudo apt install ./canon-e470-studio_*.deb`)
+- **Fedora / RHEL / openSUSE**: install the `.rpm` package (`sudo dnf install ./canon-e470-studio-*.rpm`)
+- **Other Linux / Arch / CachyOS**: extract the `.tar.gz` archive, run `./scripts/install-deps.sh` for system tools, and launch `./canon-e470-studio`.
+
+### Option 2: Build from Source
 
 You can run the included cross-distro helper script:
 
