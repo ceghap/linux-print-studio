@@ -3,8 +3,8 @@ mod printer;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Bounds, Context, ObjectFit, SharedString, Window, WindowBounds, WindowOptions, div, img,
-    prelude::*, px, rgb, size,
+    App, Bounds, Context, ObjectFit, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, img, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use printer::{
@@ -1603,14 +1603,24 @@ fn option_row(
 fn main() {
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(980.0), px(680.0)), cx);
-        cx.open_window(
+        let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Canon E470 Wireless Studio".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("canon-e470-studio".into()),
                 ..Default::default()
             },
             |_, cx| cx.new(CanonStudioApp::new),
-        )
-        .detach_and_log_err(cx);
+        );
+        cx.spawn(async move |_| {
+            if let Err(err) = open_task.await {
+                eprintln!("[canon-e470-studio] Failed to open window: {err:?}");
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

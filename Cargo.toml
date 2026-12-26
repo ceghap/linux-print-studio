@@ -1,13 +1,13 @@
 [package]
 name = "canon-e470-studio"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
 description = "Wireless print & scan desktop app for Canon PIXMA E470 built with Rust and GPUI"
 
 [dependencies]
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland"] }
 rfd = "0.15"
 
 [package.metadata.deb]
