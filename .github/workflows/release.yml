@@ -57,10 +57,10 @@ jobs:
       - name: Package .tar.gz archive
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
-          STAGE="canon-e470-studio-${TAG}-x86_64-linux"
+          STAGE="print-studio-${TAG}-x86_64-linux"
           mkdir -p "dist/${STAGE}"
-          cp target/release/canon-e470-studio "dist/${STAGE}/"
-          cp assets/canon-e470-studio.desktop "dist/${STAGE}/"
+          cp target/release/print-studio "dist/${STAGE}/"
+          cp assets/print-studio.desktop "dist/${STAGE}/"
           cp README.md "dist/${STAGE}/"
           mkdir -p "dist/${STAGE}/scripts"
           cp scripts/install-deps.sh "dist/${STAGE}/scripts/"
@@ -81,23 +81,23 @@ jobs:
           TAG="${GITHUB_REF_NAME:-dev}"
           APPDIR="AppDir"
           mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/scalable/apps"
-          cp target/release/canon-e470-studio "${APPDIR}/usr/bin/"
-          cp assets/canon-e470-studio.desktop "${APPDIR}/canon-e470-studio.desktop"
-          cp assets/canon-e470-studio.desktop "${APPDIR}/usr/share/applications/"
-          cp assets/canon-e470-studio.svg "${APPDIR}/canon-e470-studio.svg"
-          cp assets/canon-e470-studio.svg "${APPDIR}/usr/share/icons/hicolor/scalable/apps/"
-          ln -sf canon-e470-studio.svg "${APPDIR}/.DirIcon"
+          cp target/release/print-studio "${APPDIR}/usr/bin/"
+          cp assets/print-studio.desktop "${APPDIR}/print-studio.desktop"
+          cp assets/print-studio.desktop "${APPDIR}/usr/share/applications/"
+          cp assets/print-studio.svg "${APPDIR}/print-studio.svg"
+          cp assets/print-studio.svg "${APPDIR}/usr/share/icons/hicolor/scalable/apps/"
+          ln -sf print-studio.svg "${APPDIR}/.DirIcon"
           cat <<'EOF' > "${APPDIR}/AppRun"
           #!/usr/bin/env bash
           HERE="$(dirname "$(readlink -f "${0}")")"
-          exec "${HERE}/usr/bin/canon-e470-studio" "$@"
+          exec "${HERE}/usr/bin/print-studio" "$@"
           EOF
           chmod +x "${APPDIR}/AppRun"
 
           curl -fsSL -o appimagetool.AppImage \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool.AppImage
-          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool.AppImage "${APPDIR}" "dist/canon-e470-studio-${TAG}-x86_64.AppImage"
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool.AppImage "${APPDIR}" "dist/print-studio-${TAG}-x86_64.AppImage"
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

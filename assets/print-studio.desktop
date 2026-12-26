@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Print Studio
+Comment=Wireless print and scan studio for Linux
+Exec=print-studio
+Icon=print-studio
+Terminal=false
+Type=Application
+Categories=Utility;HardwareSettings;Printing;Scanning;
+Keywords=Printer;Scanner;CUPS;SANE;Wireless;IPP;AirPrint;Canon;HP;Brother;Epson;

@@ -1,9 +1,9 @@
 [package]
-name = "canon-e470-studio"
-version = "0.1.2"
+name = "print-studio"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "Wireless print & scan desktop app for Canon PIXMA E470 built with Rust and GPUI"
+description = "Generic wireless print & scan desktop studio for Linux built with Rust and GPUI"
 
 [dependencies]
 gpui = "0.3.0"
@@ -16,18 +16,18 @@ section = "utils"
 priority = "optional"
 depends = "cups, cups-client, avahi-daemon, avahi-utils, sane-utils, xdg-utils, policykit-1, libvulkan1, libwayland-client0, libxkbcommon0, libfontconfig1, libfreetype6"
 assets = [
-    ["target/release/canon-e470-studio", "usr/bin/", "755"],
-    ["assets/canon-e470-studio.desktop", "usr/share/applications/", "644"],
-    ["assets/canon-e470-studio.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
-    ["README.md", "usr/share/doc/canon-e470-studio/README.md", "644"],
+    ["target/release/print-studio", "usr/bin/", "755"],
+    ["assets/print-studio.desktop", "usr/share/applications/", "644"],
+    ["assets/print-studio.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["README.md", "usr/share/doc/print-studio/README.md", "644"],
 ]
 
 [package.metadata.generate-rpm]
 assets = [
-    { source = "target/release/canon-e470-studio", dest = "/usr/bin/canon-e470-studio", mode = "755" },
-    { source = "assets/canon-e470-studio.desktop", dest = "/usr/share/applications/canon-e470-studio.desktop", mode = "644" },
-    { source = "assets/canon-e470-studio.svg", dest = "/usr/share/icons/hicolor/scalable/apps/canon-e470-studio.svg", mode = "644" },
-    { source = "README.md", dest = "/usr/share/doc/canon-e470-studio/README.md", mode = "644" },
+    { source = "target/release/print-studio", dest = "/usr/bin/print-studio", mode = "755" },
+    { source = "assets/print-studio.desktop", dest = "/usr/share/applications/print-studio.desktop", mode = "644" },
+    { source = "assets/print-studio.svg", dest = "/usr/share/icons/hicolor/scalable/apps/print-studio.svg", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/print-studio/README.md", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]

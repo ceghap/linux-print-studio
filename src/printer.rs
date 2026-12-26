@@ -12,6 +12,8 @@ pub struct NetworkPrinter {
     pub port: u16,
     pub admin_url: String,
     pub chmp_url: Option<String>,
+    pub ipp_path: Option<String>,
+    pub is_canon_chmp: bool,
     pub online: bool,
     pub open_ports: Vec<u16>,
 }
@@ -69,6 +71,13 @@ pub struct PrintRequest {
 }
 
 #[derive(Clone, Debug)]
+pub enum PrintPreview {
+    Image(PathBuf),
+    Text(String),
+    Unsupported(String),
+}
+
+#[derive(Clone, Debug)]
 pub struct ScanRequest {
     pub device_id: String,
     pub resolution: u32,
@@ -78,7 +87,7 @@ pub struct ScanRequest {
     pub file_stem: String,
 }
 
-/// Discovers Canon E470 network devices, CUPS queues, SANE scanners, and active print jobs.
+/// Discovers network printers via mDNS, CUPS queues, SANE scanners, and active print jobs.
 pub fn discover_all(manual_ip: Option<&str>) -> DiscoverySnapshot {
     let mut network_printers = discover_avahi_printers();
 
@@ -87,12 +96,18 @@ pub fn discover_all(manual_ip: Option<&str>) -> DiscoverySnapshot {
             let open_ports = probe_printer_ports(ip);
             let online = !open_ports.is_empty();
             network_printers.push(NetworkPrinter {
-                name: format!("Canon E470 ({ip})"),
+                name: format!("Wireless Printer ({ip})"),
                 ip: ip.to_string(),
                 hostname: ip.to_string(),
                 port: if open_ports.contains(&631) { 631 } else { 9100 },
                 admin_url: format!("http://{ip}/"),
-                chmp_url: Some(format!("http://{ip}/canon/ij/command1/port1")),
+                chmp_url: None,
+                ipp_path: if open_ports.contains(&631) {
+                    Some("ipp/print".to_string())
+                } else {
+                    None
+                },
+                is_canon_chmp: false,
                 online,
                 open_ports,
             });
@@ -140,21 +155,35 @@ fn check_dependencies(has_scangearmp2: bool, has_ppd: bool) -> Vec<DependencySta
             hint: "Install cups and enable the cups service".to_string(),
         },
         DependencyStatus {
-            name: "Canon E470 PPD".to_string(),
+            name: "Canon E470 PPD (Optional)".to_string(),
             available: has_ppd,
-            required: true,
-            purpose: "Printer driver for Canon PIXMA E470".to_string(),
-            hint: "Install cnijfilter2 (Canon IJ driver) or gutenprint".to_string(),
+            required: false,
+            purpose: "Driver for Canon PIXMA E470 (driverless IPP Everywhere works for most other printers)".to_string(),
+            hint: "Install cnijfilter2 or gutenprint if using Canon E470".to_string(),
         },
         DependencyStatus {
             name: "SANE (scanimage)".to_string(),
             available: command_exists("scanimage"),
             required: true,
-            purpose: "In-app scanning backend".to_string(),
-            hint: "Install sane / sane-utils".to_string(),
+            purpose: "In-app scanning backend (USB & eSCL/AirScan)".to_string(),
+            hint: "Install sane / sane-utils (and sane-airscan for Wi-Fi scanning)".to_string(),
         },
         DependencyStatus {
-            name: "Canon ScanGear MP2 (scangearmp2)".to_string(),
+            name: "Poppler (pdftoppm)".to_string(),
+            available: command_exists("pdftoppm"),
+            required: false,
+            purpose: "Inline PDF & Office page-1 preview".to_string(),
+            hint: "Install poppler / poppler-utils".to_string(),
+        },
+        DependencyStatus {
+            name: "LibreOffice (Optional)".to_string(),
+            available: command_exists("libreoffice") || command_exists("soffice"),
+            required: false,
+            purpose: "Previewing & printing .doc/.docx/.odt/.xlsx/.pptx files".to_string(),
+            hint: "Install libreoffice".to_string(),
+        },
+        DependencyStatus {
+            name: "Canon ScanGear MP2 (Optional)".to_string(),
             available: has_scangearmp2,
             required: false,
             purpose: "Canon CHMP wireless scanning UI".to_string(),
@@ -182,7 +211,7 @@ fn discover_avahi_printers() -> Vec<NetworkPrinter> {
     let mut printers = Vec::new();
     let mut seen_ips = HashSet::new();
 
-    for service in ["_canon-chmp._tcp", "_ipp._tcp"] {
+    for service in ["_canon-chmp._tcp", "_ipp._tcp", "_ipps._tcp", "_printer._tcp"] {
         let Ok(output) = Command::new("avahi-browse")
             .args(["-rpt", service])
             .output()
@@ -212,20 +241,18 @@ fn discover_avahi_printers() -> Vec<NetworkPrinter> {
             let port = parts[8].parse::<u16>().unwrap_or(631);
             let txt = parts[9];
 
-            if !name.to_lowercase().contains("canon")
-                && !name.to_lowercase().contains("e470")
-                && !txt.to_lowercase().contains("canon")
-            {
-                continue;
-            }
-
             if !seen_ips.insert(ip.clone()) {
                 continue;
             }
 
             let open_ports = probe_printer_ports(&ip);
-            let chmp_url = extract_txt_value(txt, "mpath=")
-                .or_else(|| Some(format!("http://{ip}/canon/ij/command1/port1")));
+            let is_canon_chmp = service == "_canon-chmp._tcp"
+                || txt.to_lowercase().contains("/canon/ij/command1");
+            let chmp_url = extract_txt_value(txt, "mpath=").or_else(|| {
+                is_canon_chmp.then(|| format!("http://{ip}/canon/ij/command1/port1"))
+            });
+            let ipp_path = extract_txt_value(txt, "rp=")
+                .or_else(|| open_ports.contains(&631).then(|| "ipp/print".to_string()));
             let admin_url = extract_txt_value(txt, "adminurl=")
                 .unwrap_or_else(|| format!("http://{ip}/"));
 
@@ -236,6 +263,8 @@ fn discover_avahi_printers() -> Vec<NetworkPrinter> {
                 port,
                 admin_url,
                 chmp_url,
+                ipp_path,
+                is_canon_chmp,
                 online: !open_ports.is_empty(),
                 open_ports,
             });
@@ -388,11 +417,51 @@ fn find_e470_ppd() -> Option<String> {
     fallback
 }
 
-/// Adds or updates a wireless CUPS printer queue for the Canon E470 over TCP/9100.
-pub fn setup_wireless_cups_queue(ip: &str, queue_name: &str) -> Result<String, String> {
-    let ppd = find_e470_ppd()
-        .ok_or_else(|| "No Canon E470 PPD driver found in CUPS (lpinfo -m).".to_string())?;
-    let uri = format!("socket://{ip}:9100");
+/// Derives a clean CUPS queue name from a discovered printer name.
+pub fn suggested_queue_name(printer_name: &str) -> String {
+    let lower = printer_name.to_ascii_lowercase();
+    if lower.contains("e470") {
+        return "Canon-E470-WiFi".to_string();
+    }
+    let cleaned: String = printer_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = cleaned
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if trimmed.is_empty() {
+        "Wireless-Printer-WiFi".to_string()
+    } else {
+        format!("{trimmed}-WiFi")
+    }
+}
+
+/// Adds or updates a wireless CUPS printer queue using IPP Everywhere or a matching PPD over TCP/9100.
+pub fn setup_wireless_cups_queue(
+    ip: &str,
+    queue_name: &str,
+    printer_name: &str,
+    ipp_path: Option<&str>,
+    is_canon_chmp: bool,
+) -> Result<String, String> {
+    let (uri, model) = if is_canon_chmp || printer_name.to_ascii_lowercase().contains("e470") {
+        let ppd = find_e470_ppd()
+            .ok_or_else(|| "No Canon E470 PPD driver found in CUPS (lpinfo -m).".to_string())?;
+        (format!("socket://{ip}:9100"), ppd)
+    } else {
+        let rp = ipp_path.unwrap_or("ipp/print").trim_start_matches('/');
+        (format!("ipp://{ip}/{rp}"), "everywhere".to_string())
+    };
+
+    let desc = if printer_name.trim().is_empty() {
+        "Wireless Printer"
+    } else {
+        printer_name.trim()
+    };
+
     let args = [
         "-p",
         queue_name,
@@ -400,11 +469,11 @@ pub fn setup_wireless_cups_queue(ip: &str, queue_name: &str) -> Result<String, S
         "-v",
         &uri,
         "-m",
-        &ppd,
+        &model,
         "-L",
         "Wi-Fi",
         "-D",
-        "Canon E470 Wireless",
+        desc,
     ];
 
     let direct = Command::new("lpadmin")
@@ -414,7 +483,7 @@ pub fn setup_wireless_cups_queue(ip: &str, queue_name: &str) -> Result<String, S
 
     if direct.status.success() {
         return Ok(format!(
-            "Configured CUPS queue '{queue_name}' -> {uri} ({ppd})"
+            "Configured CUPS queue '{queue_name}' -> {uri} ({model})"
         ));
     }
 
@@ -428,7 +497,7 @@ pub fn setup_wireless_cups_queue(ip: &str, queue_name: &str) -> Result<String, S
 
     if elevated.status.success() {
         Ok(format!(
-            "Configured CUPS queue '{queue_name}' -> {uri} ({ppd})"
+            "Configured CUPS queue '{queue_name}' -> {uri} ({model})"
         ))
     } else {
         let pk_err = String::from_utf8_lossy(&elevated.stderr);
@@ -561,15 +630,136 @@ pub fn open_with_system(target: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to open {target}: {e}"))
 }
 
+/// Generates an inline preview for a selected print file (image, text snippet, or PDF page 1 via pdftoppm).
+pub fn prepare_print_preview(path: &Path) -> PrintPreview {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" => {
+            PrintPreview::Image(path.to_path_buf())
+        }
+        "txt" | "md" | "log" | "csv" | "json" | "toml" | "yaml" | "yml" | "rs" => {
+            match std::fs::read_to_string(path) {
+                Ok(content) => {
+                    let mut lines: Vec<&str> = content.lines().take(40).collect();
+                    let truncated = content.lines().count() > 40;
+                    if truncated {
+                        lines.push("… (truncated)");
+                    }
+                    let mut snippet = lines.join("\n");
+                    if snippet.len() > 3000 {
+                        snippet.truncate(3000);
+                        snippet.push_str("\n… (truncated)");
+                    }
+                    PrintPreview::Text(snippet)
+                }
+                Err(e) => PrintPreview::Unsupported(format!("Could not read text preview: {e}")),
+            }
+        }
+        "pdf" => render_pdf_preview(path),
+        "doc" | "docx" | "odt" | "rtf" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp" => {
+            render_office_preview(path)
+        }
+        _ => PrintPreview::Unsupported(
+            "Inline preview is not available for this file type. Click \"Open in Viewer\" to inspect."
+                .to_string(),
+        ),
+    }
+}
+
+fn render_pdf_preview(path: &Path) -> PrintPreview {
+    let out_base =
+        std::env::temp_dir().join(format!("canon-e470-preview-{}", std::process::id()));
+    let out_png = out_base.with_extension("png");
+    let _ = std::fs::remove_file(&out_png);
+
+    let ok = Command::new("pdftoppm")
+        .args(["-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "900"])
+        .arg(path)
+        .arg(&out_base)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if ok && out_png.exists() {
+        PrintPreview::Image(out_png)
+    } else {
+        PrintPreview::Unsupported(
+            "PDF inline preview requires `pdftoppm` (poppler). Click \"Open in Viewer\" to inspect."
+                .to_string(),
+        )
+    }
+}
+
+fn render_office_preview(path: &Path) -> PrintPreview {
+    let soffice = ["libreoffice", "soffice"]
+        .into_iter()
+        .find(|bin| command_exists(bin));
+
+    let Some(bin) = soffice else {
+        return PrintPreview::Unsupported(
+            "Office preview (.doc, .docx, .odt, .xlsx, .pptx) requires LibreOffice. Click \"Open in Viewer\" to inspect."
+                .to_string(),
+        );
+    };
+
+    let tmp_dir = std::env::temp_dir().join(format!("canon-e470-office-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("preview");
+    let tmp_pdf = tmp_dir.join(format!("{stem}.pdf"));
+    let _ = std::fs::remove_file(&tmp_pdf);
+
+    let pdf_ok = Command::new(bin)
+        .args(["--headless", "--convert-to", "pdf", "--outdir"])
+        .arg(&tmp_dir)
+        .arg(path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if pdf_ok && tmp_pdf.exists() {
+        if let PrintPreview::Image(png) = render_pdf_preview(&tmp_pdf) {
+            return PrintPreview::Image(png);
+        }
+    }
+
+    // Fallback: ask LibreOffice to convert directly to PNG if pdftoppm is unavailable
+    let tmp_png = tmp_dir.join(format!("{stem}.png"));
+    let _ = std::fs::remove_file(&tmp_png);
+    let png_ok = Command::new(bin)
+        .args(["--headless", "--convert-to", "png", "--outdir"])
+        .arg(&tmp_dir)
+        .arg(path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if png_ok && tmp_png.exists() {
+        PrintPreview::Image(tmp_png)
+    } else {
+        PrintPreview::Unsupported(
+            "Could not render office document preview. Click \"Open in Viewer\" to inspect."
+                .to_string(),
+        )
+    }
+}
+
 pub fn default_scans_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let pics = home.join("Pictures").join("CanonE470Scans");
+    let pics = home.join("Pictures").join("PrintStudioScans");
     if Path::new(&home.join("Pictures")).exists() {
         pics
     } else {
-        home.join("CanonE470Scans")
+        home.join("PrintStudioScans")
     }
 }
 

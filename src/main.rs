@@ -3,13 +3,13 @@ mod printer;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Bounds, Context, ObjectFit, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, img, prelude::*, px, rgb, size,
+    App, Bounds, Context, ObjectFit, ScrollHandle, SharedString, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use printer::{
-    CupsQueue, DependencyStatus, DiscoverySnapshot, NetworkPrinter, PrintJob, PrintRequest,
-    SaneScanner, ScanRequest,
+    CupsQueue, DependencyStatus, DiscoverySnapshot, NetworkPrinter, PrintJob, PrintPreview,
+    PrintRequest, SaneScanner, ScanRequest,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,7 +26,7 @@ enum StatusKind {
     Error,
 }
 
-struct CanonStudioApp {
+struct PrintStudioApp {
     tab: ActiveTab,
     is_discovering: bool,
     is_printing: bool,
@@ -45,6 +45,8 @@ struct CanonStudioApp {
     // Print state
     selected_queue: Option<String>,
     selected_file: Option<PathBuf>,
+    print_preview: Option<PrintPreview>,
+    is_loading_preview: bool,
     copies: u32,
     paper_size: &'static str,
     color_mode: &'static str,
@@ -62,9 +64,10 @@ struct CanonStudioApp {
     // Status bar
     status_message: SharedString,
     status_kind: StatusKind,
+    scroll_handle: ScrollHandle,
 }
 
-impl CanonStudioApp {
+impl PrintStudioApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let app = Self {
             tab: ActiveTab::Overview,
@@ -84,6 +87,8 @@ impl CanonStudioApp {
 
             selected_queue: None,
             selected_file: None,
+            print_preview: None,
+            is_loading_preview: false,
             copies: 1,
             paper_size: "A4",
             color_mode: "RGB",
@@ -97,8 +102,9 @@ impl CanonStudioApp {
             scan_output_dir: printer::default_scans_dir(),
             last_scanned_file: None,
 
-            status_message: "Scanning local network for Canon E470...".into(),
+            status_message: "Scanning local network for wireless printers...".into(),
             status_kind: StatusKind::Info,
+            scroll_handle: ScrollHandle::new(),
         };
 
         cx.spawn(async move |this, cx| {
@@ -131,7 +137,7 @@ impl CanonStudioApp {
                 .cups_queues
                 .iter()
                 .find(|q| q.is_wireless && q.accepting)
-                .or_else(|| self.cups_queues.iter().find(|q| q.name.contains("E470")))
+                .or_else(|| self.cups_queues.iter().find(|q| q.is_wireless))
                 .or_else(|| self.cups_queues.first())
                 .map(|q| q.name.clone());
         }
@@ -142,9 +148,7 @@ impl CanonStudioApp {
         }) {
             self.selected_scanner = self
                 .scanners
-                .iter()
-                .find(|s| s.description.to_lowercase().contains("e470"))
-                .or_else(|| self.scanners.first())
+                .first()
                 .map(|s| s.device_id.clone());
         }
 
@@ -187,28 +191,38 @@ impl CanonStudioApp {
         .detach();
     }
 
-    fn setup_wireless_cups(&mut self, ip: String, cx: &mut Context<Self>) {
+    fn setup_wireless_cups(&mut self, printer: NetworkPrinter, cx: &mut Context<Self>) {
         if self.is_setting_up_cups {
             return;
         }
+        let queue_name = printer::suggested_queue_name(&printer.name);
         self.is_setting_up_cups = true;
         self.set_status(
-            format!("Configuring wireless CUPS queue 'Canon-E470-WiFi' at {ip}:9100..."),
+            format!("Configuring wireless CUPS queue '{queue_name}' at {}...", printer.ip),
             StatusKind::Info,
         );
         cx.notify();
 
+        let queue_for_select = queue_name.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { printer::setup_wireless_cups_queue(&ip, "Canon-E470-WiFi") })
+                .spawn(async move {
+                    printer::setup_wireless_cups_queue(
+                        &printer.ip,
+                        &queue_name,
+                        &printer.name,
+                        printer.ipp_path.as_deref(),
+                        printer.is_canon_chmp,
+                    )
+                })
                 .await;
 
             let _ = this.update(cx, |app, cx| {
                 app.is_setting_up_cups = false;
                 match result {
                     Ok(msg) => {
-                        app.selected_queue = Some("Canon-E470-WiFi".to_string());
+                        app.selected_queue = Some(queue_for_select);
                         app.set_status(msg, StatusKind::Success);
                         app.refresh_discovery(cx);
                     }
@@ -229,19 +243,39 @@ impl CanonStudioApp {
                 .spawn(async move {
                     rfd::FileDialog::new()
                         .set_title("Select Document or Image to Print")
-                        .add_filter("Printable Files", &["pdf", "png", "jpg", "jpeg", "txt"])
+                        .add_filter(
+                            "Printable Files",
+                            &[
+                                "pdf", "doc", "docx", "odt", "rtf", "png", "jpg", "jpeg", "webp",
+                                "txt", "md",
+                            ],
+                        )
                         .add_filter("All Files", &["*"])
                         .pick_file()
                 })
                 .await;
 
             if let Some(path) = picked {
+                let preview_path = path.clone();
                 let _ = this.update(cx, |app, cx| {
                     app.set_status(
                         format!("Selected file: {}", path.display()),
                         StatusKind::Info,
                     );
                     app.selected_file = Some(path);
+                    app.print_preview = None;
+                    app.is_loading_preview = true;
+                    cx.notify();
+                });
+
+                let preview = cx
+                    .background_executor()
+                    .spawn(async move { printer::prepare_print_preview(&preview_path) })
+                    .await;
+
+                let _ = this.update(cx, |app, cx| {
+                    app.print_preview = Some(preview);
+                    app.is_loading_preview = false;
                     cx.notify();
                 });
             }
@@ -374,7 +408,7 @@ impl CanonStudioApp {
             mode: self.scan_mode.to_string(),
             format: self.scan_format.to_string(),
             output_dir: self.scan_output_dir.clone(),
-            file_stem: "canon_e470_scan".to_string(),
+            file_stem: "scan".to_string(),
         };
 
         cx.spawn(async move |this, cx| {
@@ -450,7 +484,7 @@ impl CanonStudioApp {
                             .text_lg()
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(rgb(0xf8fafc))
-                            .child("Canon E470 Studio"),
+                            .child("Print Studio"),
                     )
                     .child(
                         div()
@@ -556,12 +590,12 @@ impl CanonStudioApp {
             .gap_4()
             // Wireless Devices Card
             .child(
-                card("Wireless Canon E470 Discovery").child(
+                card("Wireless Printer Discovery").child(
                     if self.network_printers.is_empty() {
                         div()
                             .text_sm()
                             .text_color(rgb(0x94a3b8))
-                            .child("No Canon E470 found via mDNS yet. Ensure the printer is on the same Wi-Fi and click Refresh.")
+                            .child("No wireless printers found via mDNS yet. Ensure your printer is on the same Wi-Fi and click Refresh.")
                             .into_any_element()
                     } else {
                         div()
@@ -578,7 +612,7 @@ impl CanonStudioApp {
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 };
-                                let ip_for_setup = p.ip.clone();
+                                let printer_for_setup = p.clone();
                                 div()
                                     .flex()
                                     .items_center()
@@ -627,7 +661,10 @@ impl CanonStudioApp {
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(rgb(0xffffff))
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.setup_wireless_cups(ip_for_setup.clone(), cx);
+                                                app.setup_wireless_cups(
+                                                    printer_for_setup.clone(),
+                                                    cx,
+                                                );
                                             }))
                                             .child(if self.is_setting_up_cups {
                                                 "Configuring..."
@@ -720,7 +757,21 @@ impl CanonStudioApp {
                                 )
                         }))
                         .when(!has_wireless_queue, |d| {
-                            let ip_clone = setup_ip.clone();
+                            let fallback_printer = self
+                                .primary_online_printer()
+                                .cloned()
+                                .unwrap_or_else(|| NetworkPrinter {
+                                    name: format!("Wireless Printer ({setup_ip})"),
+                                    ip: setup_ip.clone(),
+                                    hostname: setup_ip.clone(),
+                                    port: 631,
+                                    admin_url: format!("http://{setup_ip}/"),
+                                    chmp_url: None,
+                                    ipp_path: Some("ipp/print".to_string()),
+                                    is_canon_chmp: false,
+                                    online: true,
+                                    open_ports: vec![631],
+                                });
                             d.child(
                                 div()
                                     .mt_2()
@@ -734,7 +785,7 @@ impl CanonStudioApp {
                                         div()
                                             .text_xs()
                                             .text_color(rgb(0xbfdbfe))
-                                            .child("Tip: Add 'Canon-E470-WiFi' over socket://:9100 to print wirelessly without USB."),
+                                            .child("Tip: Add a wireless CUPS queue to print over Wi-Fi without USB."),
                                     )
                                     .child(
                                         div()
@@ -747,9 +798,12 @@ impl CanonStudioApp {
                                             .text_color(rgb(0xffffff))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.setup_wireless_cups(ip_clone.clone(), cx);
+                                                app.setup_wireless_cups(
+                                                    fallback_printer.clone(),
+                                                    cx,
+                                                );
                                             }))
-                                            .child("Add Canon-E470-WiFi"),
+                                            .child("Add Wireless Queue"),
                                     ),
                             )
                         }),
@@ -1012,6 +1066,103 @@ impl CanonStudioApp {
                         ),
                 ),
             )
+            .when_some(self.selected_file.clone(), |d, path_for_open| {
+                d.child(
+                    card("File Preview").child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0x94a3b8))
+                                            .child(
+                                                path_for_open
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or("Selected file")
+                                                    .to_string(),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-open-print-file")
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_md()
+                                            .bg(rgb(0x232836))
+                                            .hover(|s| s.bg(rgb(0x2e3547)))
+                                            .text_xs()
+                                            .text_color(rgb(0x93c5fd))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                if let Err(e) = printer::open_with_system(
+                                                    &path_for_open.to_string_lossy(),
+                                                ) {
+                                                    app.set_status(e, StatusKind::Error);
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child("Open in Viewer"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .rounded_md()
+                                    .bg(rgb(0x0b0e14))
+                                    .border_1()
+                                    .border_color(rgb(0x252b3b))
+                                    .p_2()
+                                    .child(if self.is_loading_preview {
+                                        div()
+                                            .h(px(120.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(rgb(0x94a3b8))
+                                            .child("Generating preview...")
+                                            .into_any_element()
+                                    } else {
+                                        match &self.print_preview {
+                                            Some(PrintPreview::Image(img_path)) => img(
+                                                img_path.clone(),
+                                            )
+                                            .max_h(px(280.0))
+                                            .w_full()
+                                            .object_fit(ObjectFit::Contain)
+                                            .into_any_element(),
+                                            Some(PrintPreview::Text(snippet)) => div()
+                                                .p_2()
+                                                .text_xs()
+                                                .text_color(rgb(0xe2e8f0))
+                                                .child(snippet.clone())
+                                                .into_any_element(),
+                                            Some(PrintPreview::Unsupported(msg)) => div()
+                                                .py_4()
+                                                .text_xs()
+                                                .text_color(rgb(0x94a3b8))
+                                                .child(msg.clone())
+                                                .into_any_element(),
+                                            None => div()
+                                                .py_4()
+                                                .text_xs()
+                                                .text_color(rgb(0x64748b))
+                                                .child("No preview available.")
+                                                .into_any_element(),
+                                        }
+                                    }),
+                            ),
+                    ),
+                )
+            })
             .child(
                 card("Print Settings").child(
                     div()
@@ -1495,6 +1646,56 @@ impl CanonStudioApp {
             )
     }
 
+    fn render_scrollbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let max_y = f32::from(self.scroll_handle.max_offset().y);
+        let viewport_h = f32::from(self.scroll_handle.bounds().size.height);
+
+        if max_y <= 1.0 || viewport_h <= 1.0 {
+            return div().into_any_element();
+        }
+
+        let scroll_y = (-f32::from(self.scroll_handle.offset().y)).clamp(0.0, max_y);
+        let track_h = (viewport_h - 16.0).max(20.0);
+        let total_h = viewport_h + max_y;
+        let thumb_h = ((viewport_h / total_h) * track_h).clamp(28.0, track_h);
+        let travel = (track_h - thumb_h).max(0.0);
+        let thumb_top = (scroll_y / max_y) * travel;
+        let handle = self.scroll_handle.clone();
+        let top_origin = f32::from(self.scroll_handle.bounds().origin.y) + 8.0;
+
+        div()
+            .id("main-scrollbar-track")
+            .absolute()
+            .top(px(8.0))
+            .bottom(px(8.0))
+            .right(px(4.0))
+            .w(px(6.0))
+            .rounded_full()
+            .bg(rgb(0x181c26))
+            .cursor_pointer()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                    let local_y = (f32::from(event.position.y) - top_origin - thumb_h * 0.5)
+                        .clamp(0.0, travel.max(1.0));
+                    let ratio = if travel > 0.0 { local_y / travel } else { 0.0 };
+                    handle.set_offset(point(px(0.0), px(-(ratio * max_y))));
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(thumb_top))
+                    .left_0()
+                    .w(px(6.0))
+                    .h(px(thumb_h))
+                    .rounded_full()
+                    .bg(rgb(0x475569)),
+            )
+            .into_any_element()
+    }
+
     fn render_footer(&self) -> impl IntoElement {
         let color = match self.status_kind {
             StatusKind::Info => rgb(0x94a3b8),
@@ -1513,7 +1714,7 @@ impl CanonStudioApp {
     }
 }
 
-impl Render for CanonStudioApp {
+impl Render for PrintStudioApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.tab {
             ActiveTab::Overview => self.render_overview(cx).into_any_element(),
@@ -1530,10 +1731,21 @@ impl Render for CanonStudioApp {
             .child(self.render_header(cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
-                    .p_5()
-                    .overflow_hidden()
-                    .child(content),
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("main-scroll")
+                            .size_full()
+                            .p_5()
+                            .pr_6()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(content),
+                    )
+                    .child(self.render_scrollbar(cx)),
             )
             .child(self.render_footer())
     }
@@ -1573,8 +1785,8 @@ fn option_row(
     label: &'static str,
     options: &[(&'static str, &'static str)],
     current: &'static str,
-    cx: &mut Context<CanonStudioApp>,
-    on_select: fn(&mut CanonStudioApp, &'static str),
+    cx: &mut Context<PrintStudioApp>,
+    on_select: fn(&mut PrintStudioApp, &'static str),
 ) -> impl IntoElement {
     div()
         .flex()
@@ -1607,17 +1819,17 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Canon E470 Wireless Studio".into()),
+                    title: Some("Print Studio".into()),
                     ..Default::default()
                 }),
-                app_id: Some("canon-e470-studio".into()),
+                app_id: Some("print-studio".into()),
                 ..Default::default()
             },
-            |_, cx| cx.new(CanonStudioApp::new),
+            |_, cx| cx.new(PrintStudioApp::new),
         );
         cx.spawn(async move |_| {
             if let Err(err) = open_task.await {
-                eprintln!("[canon-e470-studio] Failed to open window: {err:?}");
+                eprintln!("[print-studio] Failed to open window: {err:?}");
             }
         })
         .detach();

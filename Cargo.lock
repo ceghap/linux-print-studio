@@ -684,15 +684,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canon-e470-studio"
-version = "0.1.2"
-dependencies = [
- "gpui",
- "gpui_platform",
- "rfd",
-]
-
-[[package]]
 name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3736,6 +3727,15 @@ name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
+
+[[package]]
+name = "print-studio"
+version = "0.2.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "rfd",
+]
 
 [[package]]
 name = "proc-macro-crate"
