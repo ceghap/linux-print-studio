@@ -36,6 +36,9 @@ pub struct SaneScanner {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrintJob {
     pub id: String,
+    pub owner: String,
+    pub size_display: String,
+    pub submitted: String,
     pub raw_line: String,
 }
 
@@ -387,14 +390,63 @@ pub fn list_print_jobs() -> Vec<PrintJob> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let id = l.split_whitespace().next().unwrap_or("").to_string();
-            PrintJob {
-                id,
-                raw_line: l.to_string(),
-            }
-        })
+        .map(parse_print_job_line)
         .collect()
+}
+
+fn parse_print_job_line(line: &str) -> PrintJob {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let id = parts.first().copied().unwrap_or("").to_string();
+    let owner = parts.get(1).copied().unwrap_or("-").to_string();
+    let size_display = parts
+        .get(2)
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(format_bytes)
+        .unwrap_or_else(|| "-".to_string());
+    let submitted = if parts.len() > 3 {
+        parts[3..].join(" ")
+    } else {
+        "-".to_string()
+    };
+    PrintJob {
+        id,
+        owner,
+        size_display,
+        submitted,
+        raw_line: line.to_string(),
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes + 512) / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn describe_selected_file(path: &Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind = match ext.as_str() {
+        "pdf" => "PDF Document",
+        "png" => "PNG Image",
+        "jpg" | "jpeg" => "JPEG Image",
+        "webp" => "WebP Image",
+        "doc" | "docx" => "Word Document",
+        "odt" => "OpenDocument Text",
+        "txt" | "md" => "Text Document",
+        _ => "Document",
+    };
+    match std::fs::metadata(path) {
+        Ok(meta) => format!("{kind} • {}", format_bytes(meta.len())),
+        Err(_) => kind.to_string(),
+    }
 }
 
 fn find_e470_ppd() -> Option<String> {

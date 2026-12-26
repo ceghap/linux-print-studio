@@ -65,6 +65,7 @@ struct PrintStudioApp {
     status_message: SharedString,
     status_kind: StatusKind,
     scroll_handle: ScrollHandle,
+    open_dropdown: Option<&'static str>,
 }
 
 impl PrintStudioApp {
@@ -105,6 +106,7 @@ impl PrintStudioApp {
             status_message: "Scanning local network for wireless printers...".into(),
             status_kind: StatusKind::Info,
             scroll_handle: ScrollHandle::new(),
+            open_dropdown: None,
         };
 
         cx.spawn(async move |this, cx| {
@@ -443,22 +445,35 @@ impl PrintStudioApp {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let online_printer = self.primary_online_printer();
-        let badge_bg = if online_printer.is_some() {
-            rgb(0x123524)
+        let is_online = online_printer.is_some();
+        let badge_bg = if is_online {
+            rgb(0xe6f4ea)
         } else {
-            rgb(0x3b1f24)
+            rgb(0xfef2f2)
         };
-        let badge_fg = if online_printer.is_some() {
-            rgb(0x4ade80)
+        let badge_border = if is_online {
+            rgb(0xbce3c7)
         } else {
-            rgb(0xf87171)
+            rgb(0xfecaca)
+        };
+        let dot_color = if is_online {
+            rgb(0x16a34a)
+        } else if self.is_discovering {
+            rgb(0xd97706)
+        } else {
+            rgb(0xdc2626)
+        };
+        let badge_fg = if is_online {
+            rgb(0x186a3b)
+        } else {
+            rgb(0x991b1b)
         };
         let badge_text = if let Some(p) = online_printer {
             format!("Wi-Fi Online • {}", p.ip)
         } else if self.is_discovering {
             "Searching Wi-Fi…".to_string()
         } else {
-            "Printer Offline".to_string()
+            "No Wi-Fi Printer".to_string()
         };
 
         let admin_url = online_printer
@@ -470,31 +485,46 @@ impl PrintStudioApp {
             .items_center()
             .justify_between()
             .px_5()
-            .py_3()
-            .bg(rgb(0x161922))
+            .py_2p5()
+            .bg(rgb(0xffffff))
             .border_b_1()
-            .border_color(rgb(0x262b38))
+            .border_color(rgb(0xe4e4e0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2p5()
+                    .child(
+                        img(std::sync::Arc::new(gpui::Image::from_bytes(
+                            gpui::ImageFormat::Svg,
+                            include_bytes!("../assets/print-studio.svg").to_vec(),
+                        )))
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .object_fit(ObjectFit::Contain),
+                    )
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(0xf8fafc))
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x18181b))
                             .child("Print Studio"),
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
                             .px_2p5()
                             .py_1()
                             .rounded_full()
                             .bg(badge_bg)
+                            .border_1()
+                            .border_color(badge_border)
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(badge_fg)
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot_color))
                             .child(badge_text),
                     ),
             )
@@ -502,20 +532,34 @@ impl PrintStudioApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
+                    .p_1()
+                    .rounded_lg()
+                    .bg(rgb(0xeeeeea))
+                    .border_1()
+                    .border_color(rgb(0xe2e2dd))
                     .child(self.tab_button("Overview", ActiveTab::Overview, cx))
                     .child(self.tab_button("Print", ActiveTab::Print, cx))
-                    .child(self.tab_button("Scan", ActiveTab::Scan, cx))
+                    .child(self.tab_button("Scan", ActiveTab::Scan, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .child(
                         div()
                             .id("btn-refresh")
                             .px_3()
                             .py_1p5()
                             .rounded_md()
-                            .bg(rgb(0x232836))
-                            .hover(|s| s.bg(rgb(0x2e3547)))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(0xdcdcd6))
+                            .hover(|s| s.bg(rgb(0xf4f4f1)))
                             .text_xs()
-                            .text_color(rgb(0xe2e8f0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(0x18181b))
                             .cursor_pointer()
                             .on_click(cx.listener(|app, _, _, cx| app.refresh_discovery(cx)))
                             .child(if self.is_discovering {
@@ -530,10 +574,13 @@ impl PrintStudioApp {
                             .px_3()
                             .py_1p5()
                             .rounded_md()
-                            .bg(rgb(0x232836))
-                            .hover(|s| s.bg(rgb(0x2e3547)))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(0xdcdcd6))
+                            .hover(|s| s.bg(rgb(0xf4f4f1)))
                             .text_xs()
-                            .text_color(rgb(0x93c5fd))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(0x18181b))
                             .cursor_pointer()
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if let Err(e) = printer::open_with_system(&admin_url) {
@@ -556,22 +603,25 @@ impl PrintStudioApp {
         div()
             .id(SharedString::from(format!("tab-{label}")))
             .px_3p5()
-            .py_1p5()
+            .py_1()
             .rounded_md()
             .cursor_pointer()
-            .text_sm()
+            .text_xs()
             .font_weight(gpui::FontWeight::MEDIUM)
-            .bg(if active { rgb(0x2563eb) } else { rgb(0x1e222d) })
-            .text_color(if active { rgb(0xffffff) } else { rgb(0x94a3b8) })
-            .hover(|s| {
-                s.bg(if active {
-                    rgb(0x1d4ed8)
-                } else {
-                    rgb(0x282e3d)
-                })
+            .when(active, |d| {
+                d.bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0xdcdcd6))
+                    .text_color(rgb(0x18181b))
+            })
+            .when(!active, |d| {
+                d.text_color(rgb(0x52525b))
+                    .hover(|s| s.text_color(rgb(0x18181b)))
             })
             .on_click(cx.listener(move |app, _, _, cx| {
                 app.tab = tab;
+                app.open_dropdown = None;
+                app.scroll_handle.set_offset(point(px(0.0), px(0.0)));
                 cx.notify();
             }))
             .child(label)
@@ -594,7 +644,7 @@ impl PrintStudioApp {
                     if self.network_printers.is_empty() {
                         div()
                             .text_sm()
-                            .text_color(rgb(0x94a3b8))
+                            .text_color(rgb(0x71717a))
                             .child("No wireless printers found via mDNS yet. Ensure your printer is on the same Wi-Fi and click Refresh.")
                             .into_any_element()
                     } else {
@@ -618,10 +668,10 @@ impl PrintStudioApp {
                                     .items_center()
                                     .justify_between()
                                     .p_3()
-                                    .rounded_md()
-                                    .bg(rgb(0x12151c))
+                                    .rounded_lg()
+                                    .bg(rgb(0xf8f8f6))
                                     .border_1()
-                                    .border_color(rgb(0x272d3d))
+                                    .border_color(rgb(0xe4e4e0))
                                     .child(
                                         div()
                                             .flex()
@@ -631,13 +681,13 @@ impl PrintStudioApp {
                                                 div()
                                                     .text_sm()
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(0xf1f5f9))
+                                                    .text_color(rgb(0x18181b))
                                                     .child(format!("{} ({})", p.name, p.ip)),
                                             )
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(rgb(0x94a3b8))
+                                                    .text_color(rgb(0x71717a))
                                                     .child(format!(
                                                         "Host: {} • Open TCP ports: [{}]",
                                                         p.hostname, ports
@@ -651,15 +701,20 @@ impl PrintStudioApp {
                                             .py_1p5()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .bg(if has_wireless_queue {
-                                                rgb(0x1e293b)
-                                            } else {
-                                                rgb(0x2563eb)
+                                            .when(has_wireless_queue, |d| {
+                                                d.bg(rgb(0xffffff))
+                                                    .border_1()
+                                                    .border_color(rgb(0xd4d4d0))
+                                                    .hover(|s| s.bg(rgb(0xf4f4f1)))
+                                                    .text_color(rgb(0x18181b))
                                             })
-                                            .hover(|s| s.bg(rgb(0x1d4ed8)))
+                                            .when(!has_wireless_queue, |d| {
+                                                d.bg(rgb(0x165b31))
+                                                    .hover(|s| s.bg(rgb(0x104726)))
+                                                    .text_color(rgb(0xffffff))
+                                            })
                                             .text_xs()
                                             .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(rgb(0xffffff))
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 app.setup_wireless_cups(
                                                     printer_for_setup.clone(),
@@ -690,7 +745,7 @@ impl PrintStudioApp {
                             d.child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(0x94a3b8))
+                                    .text_color(rgb(0x71717a))
                                     .child("No CUPS queues found."),
                             )
                         })
@@ -700,10 +755,10 @@ impl PrintStudioApp {
                                 .items_center()
                                 .justify_between()
                                 .p_2p5()
-                                .rounded_md()
-                                .bg(rgb(0x12151c))
+                                .rounded_lg()
+                                .bg(rgb(0xf8f8f6))
                                 .border_1()
-                                .border_color(rgb(0x252b3b))
+                                .border_color(rgb(0xe4e4e0))
                                 .child(
                                     div()
                                         .flex()
@@ -713,13 +768,13 @@ impl PrintStudioApp {
                                             div()
                                                 .text_sm()
                                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(rgb(0xf8fafc))
+                                                .text_color(rgb(0x18181b))
                                                 .child(q.name.clone()),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(0x94a3b8))
+                                                .text_color(rgb(0x71717a))
                                                 .child(q.uri.clone()),
                                         ),
                                 )
@@ -731,27 +786,27 @@ impl PrintStudioApp {
                                         .child(pill(
                                             if q.is_wireless { "Wi-Fi" } else { "USB" },
                                             if q.is_wireless {
-                                                rgb(0x172554)
+                                                rgb(0xe0f2fe)
                                             } else {
-                                                rgb(0x27272a)
+                                                rgb(0xeeeeea)
                                             },
                                             if q.is_wireless {
-                                                rgb(0x60a5fa)
+                                                rgb(0x0369a1)
                                             } else {
-                                                rgb(0xa1a1aa)
+                                                rgb(0x52525b)
                                             },
                                         ))
                                         .child(pill(
                                             if q.accepting { "Ready" } else { "Paused/Unplugged" },
                                             if q.accepting {
-                                                rgb(0x123524)
+                                                rgb(0xe6f4ea)
                                             } else {
-                                                rgb(0x3f2e15)
+                                                rgb(0xfef3c7)
                                             },
                                             if q.accepting {
-                                                rgb(0x4ade80)
+                                                rgb(0x186a3b)
                                             } else {
-                                                rgb(0xfbbf24)
+                                                rgb(0xb45309)
                                             },
                                         )),
                                 )
@@ -779,12 +834,14 @@ impl PrintStudioApp {
                                     .items_center()
                                     .justify_between()
                                     .p_2p5()
-                                    .rounded_md()
-                                    .bg(rgb(0x1b2436))
+                                    .rounded_lg()
+                                    .bg(rgb(0xe6f4ea))
+                                    .border_1()
+                                    .border_color(rgb(0xbce3c7))
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(0xbfdbfe))
+                                            .text_color(rgb(0x186a3b))
                                             .child("Tip: Add a wireless CUPS queue to print over Wi-Fi without USB."),
                                     )
                                     .child(
@@ -793,8 +850,10 @@ impl PrintStudioApp {
                                             .px_3()
                                             .py_1()
                                             .rounded_md()
-                                            .bg(rgb(0x2563eb))
+                                            .bg(rgb(0x165b31))
+                                            .hover(|s| s.bg(rgb(0x104726)))
                                             .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(rgb(0xffffff))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |app, _, _, cx| {
@@ -820,27 +879,28 @@ impl PrintStudioApp {
                             d.child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(0x94a3b8))
+                                    .text_color(rgb(0x71717a))
                                     .child("No SANE scanners detected right now."),
                             )
                         })
                         .children(self.scanners.iter().map(|s| {
                             div()
                                 .p_2p5()
-                                .rounded_md()
-                                .bg(rgb(0x12151c))
+                                .rounded_lg()
+                                .bg(rgb(0xf8f8f6))
                                 .border_1()
-                                .border_color(rgb(0x252b3b))
+                                .border_color(rgb(0xe4e4e0))
                                 .child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(0xf1f5f9))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(0x18181b))
                                         .child(s.description.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(0x94a3b8))
+                                        .text_color(rgb(0x71717a))
                                         .child(s.device_id.clone()),
                                 )
                         }))
@@ -851,14 +911,14 @@ impl PrintStudioApp {
                                     .items_center()
                                     .justify_between()
                                     .p_2p5()
-                                    .rounded_md()
-                                    .bg(rgb(0x12151c))
+                                    .rounded_lg()
+                                    .bg(rgb(0xf8f8f6))
                                     .border_1()
-                                    .border_color(rgb(0x252b3b))
+                                    .border_color(rgb(0xe4e4e0))
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(0xcbd5e1))
+                                            .text_color(rgb(0x52525b))
                                             .child("Canon ScanGear MP2 is installed (supports Canon CHMP wireless scanning)."),
                                     )
                                     .child(
@@ -867,10 +927,13 @@ impl PrintStudioApp {
                                             .px_2p5()
                                             .py_1()
                                             .rounded_md()
-                                            .bg(rgb(0x232836))
-                                            .hover(|s| s.bg(rgb(0x2e3547)))
+                                            .bg(rgb(0xffffff))
+                                            .border_1()
+                                            .border_color(rgb(0xd4d4d0))
+                                            .hover(|s| s.bg(rgb(0xf4f4f1)))
                                             .text_xs()
-                                            .text_color(rgb(0x93c5fd))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(0x18181b))
                                             .cursor_pointer()
                                             .on_click(cx.listener(|app, _, _, cx| {
                                                 match printer::launch_scangearmp2() {
@@ -896,17 +959,17 @@ impl PrintStudioApp {
                             d.child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(0x94a3b8))
+                                    .text_color(rgb(0x71717a))
                                     .child("Checking installed Linux printing & scanning tools..."),
                             )
                         })
                         .children(self.dependencies.iter().map(|dep| {
                             let (badge_label, badge_bg, badge_fg) = if dep.available {
-                                ("Installed", rgb(0x123524), rgb(0x4ade80))
+                                ("Installed", rgb(0xe6f4ea), rgb(0x186a3b))
                             } else if dep.required {
-                                ("Missing", rgb(0x451a1a), rgb(0xf87171))
+                                ("Missing", rgb(0xfee2e2), rgb(0xb91c1c))
                             } else {
-                                ("Optional", rgb(0x27272a), rgb(0xa1a1aa))
+                                ("Optional", rgb(0xeeeeea), rgb(0x52525b))
                             };
                             let subtitle = if dep.available {
                                 dep.purpose.clone()
@@ -918,10 +981,10 @@ impl PrintStudioApp {
                                 .items_center()
                                 .justify_between()
                                 .p_2p5()
-                                .rounded_md()
-                                .bg(rgb(0x12151c))
+                                .rounded_lg()
+                                .bg(rgb(0xf8f8f6))
                                 .border_1()
-                                .border_color(rgb(0x252b3b))
+                                .border_color(rgb(0xe4e4e0))
                                 .child(
                                     div()
                                         .flex()
@@ -931,18 +994,18 @@ impl PrintStudioApp {
                                             div()
                                                 .text_sm()
                                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(rgb(0xf8fafc))
+                                                .text_color(rgb(0x18181b))
                                                 .child(dep.name.clone()),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(if dep.available {
-                                                    rgb(0x94a3b8)
+                                                    rgb(0x71717a)
                                                 } else if dep.required {
-                                                    rgb(0xfca5a5)
+                                                    rgb(0xb91c1c)
                                                 } else {
-                                                    rgb(0x94a3b8)
+                                                    rgb(0x71717a)
                                                 })
                                                 .child(subtitle),
                                         ),
@@ -956,10 +1019,12 @@ impl PrintStudioApp {
                                     div()
                                         .mt_1()
                                         .p_2p5()
-                                        .rounded_md()
-                                        .bg(rgb(0x2a1818))
+                                        .rounded_lg()
+                                        .bg(rgb(0xfef2f2))
+                                        .border_1()
+                                        .border_color(rgb(0xfecaca))
                                         .text_xs()
-                                        .text_color(rgb(0xfecaca))
+                                        .text_color(rgb(0x991b1b))
                                         .child("Some required tools are missing. Run ./scripts/install-deps.sh (or see README.md) to install dependencies for your Linux distro."),
                                 )
                             },
@@ -968,111 +1033,373 @@ impl PrintStudioApp {
             )
     }
 
+    fn render_select_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        options: &[(&'static str, &'static str)],
+        current: &'static str,
+        cx: &mut Context<Self>,
+        on_select: fn(&mut PrintStudioApp, &'static str),
+    ) -> impl IntoElement {
+        let current_label = options
+            .iter()
+            .find(|&&(val, _)| val == current)
+            .map(|&(_, display)| display)
+            .unwrap_or(current);
+        let is_open = self.open_dropdown == Some(id);
+
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(0x27272a))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w(px(176.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("dd-{id}")))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(if is_open {
+                                rgb(0x165b31)
+                            } else {
+                                rgb(0xd4d4d0)
+                            })
+                            .hover(|s| s.bg(rgb(0xf8f8f6)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.open_dropdown = if app.open_dropdown == Some(id) {
+                                    None
+                                } else {
+                                    Some(id)
+                                };
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x18181b))
+                                    .child(current_label),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x71717a))
+                                    .child("▾"),
+                            ),
+                    )
+                    .when(is_open, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("dd-menu-{id}")))
+                                .absolute()
+                                .top(px(34.0))
+                                .left_0()
+                                .right_0()
+                                .rounded_md()
+                                .bg(rgb(0xffffff))
+                                .border_1()
+                                .border_color(rgb(0xd4d4d0))
+                                .shadow_md()
+                                .py_1()
+                                .children(options.iter().map(|&(val, display)| {
+                                    let active = val == current;
+                                    div()
+                                        .id(SharedString::from(format!("dd-opt-{id}-{val}")))
+                                        .px_3()
+                                        .py_1p5()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .bg(if active {
+                                            rgb(0xe6f4ea)
+                                        } else {
+                                            rgb(0xffffff)
+                                        })
+                                        .text_color(if active {
+                                            rgb(0x186a3b)
+                                        } else {
+                                            rgb(0x18181b)
+                                        })
+                                        .hover(|s| s.bg(rgb(0xf4f4f1)))
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            on_select(app, val);
+                                            app.open_dropdown = None;
+                                            cx.notify();
+                                        }))
+                                        .child(display)
+                                })),
+                        )
+                    }),
+            )
+    }
+
     fn render_print(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let file_label = self
             .selected_file
             .as_ref()
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "No file selected (PDF, PNG, JPG, TXT)".to_string());
+            .unwrap_or_else(|| "No file selected (PDF, DOCX, PNG, JPG, TXT)".to_string());
+        let file_meta = self
+            .selected_file
+            .as_ref()
+            .map(|p| printer::describe_selected_file(p))
+            .unwrap_or_else(|| "Choose a document or image to preview and print".to_string());
+        let file_name = self
+            .selected_file
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("No file")
+            .to_string();
+
+        let paper_display = match self.paper_size {
+            "A4" => "A4 (210 × 297 mm)",
+            "Letter" => "Letter (8.5 × 11 in)",
+            "4x6" => "4×6 Photo",
+            other => other,
+        };
+        let target_ip = self
+            .primary_online_printer()
+            .map(|p| p.ip.clone())
+            .unwrap_or_else(|| self.manual_ip.clone());
+        let target_queue = self
+            .selected_queue
+            .clone()
+            .unwrap_or_else(|| "None selected".to_string());
 
         div()
             .flex()
             .flex_col()
             .gap_4()
+            // Top Document + Target CUPS Queue Card
             .child(
-                card("Document & Target Queue").child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .p_3()
-                                .rounded_md()
-                                .bg(rgb(0x12151c))
-                                .border_1()
-                                .border_color(rgb(0x272d3d))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(if self.selected_file.is_some() {
-                                            rgb(0xf8fafc)
-                                        } else {
-                                            rgb(0x94a3b8)
-                                        })
-                                        .child(file_label),
-                                )
-                                .child(
-                                    div()
-                                        .id("btn-pick-file")
-                                        .px_3p5()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .bg(rgb(0x2563eb))
-                                        .hover(|s| s.bg(rgb(0x1d4ed8)))
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgb(0xffffff))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|app, _, _, cx| {
-                                            app.pick_print_file(cx);
-                                        }))
-                                        .child("Choose File…"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(0x94a3b8))
-                                        .child("Printer Queue:"),
-                                )
-                                .children(self.cups_queues.iter().map(|q| {
-                                    let selected =
-                                        self.selected_queue.as_deref() == Some(q.name.as_str());
-                                    let name = q.name.clone();
-                                    let tag = if q.is_wireless { "Wi-Fi" } else { "USB" };
-                                    div()
-                                        .id(SharedString::from(format!("q-{}", q.name)))
-                                        .px_2p5()
-                                        .py_1()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .bg(if selected {
-                                            rgb(0x2563eb)
-                                        } else {
-                                            rgb(0x1e222d)
-                                        })
-                                        .text_color(if selected {
-                                            rgb(0xffffff)
-                                        } else {
-                                            rgb(0xcbd5e1)
-                                        })
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.selected_queue = Some(name.clone());
-                                            cx.notify();
-                                        }))
-                                        .child(format!("{} ({tag})", q.name))
-                                })),
-                        ),
-                ),
-            )
-            .when_some(self.selected_file.clone(), |d, path_for_open| {
-                d.child(
-                    card("File Preview").child(
+                div()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0xe4e4e0))
+                    .flex()
+                    .gap_4()
+                    // Left: DOCUMENT
+                    .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_2p5()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x71717a))
+                                    .child("DOCUMENT"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .p_2p5()
+                                    .rounded_lg()
+                                    .bg(rgb(0xf8f8f6))
+                                    .border_1()
+                                    .border_color(rgb(0xe4e4e0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(if self.selected_file.is_some() {
+                                                        rgb(0x18181b)
+                                                    } else {
+                                                        rgb(0x71717a)
+                                                    })
+                                                    .overflow_hidden()
+                                                    .child(file_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(0x71717a))
+                                                    .child(file_meta),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-pick-file")
+                                            .flex_shrink_0()
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .bg(rgb(0xffffff))
+                                            .border_1()
+                                            .border_color(rgb(0xd4d4d0))
+                                            .hover(|s| s.bg(rgb(0xf4f4f1)))
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(0x18181b))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.pick_print_file(cx);
+                                            }))
+                                            .child("Choose File…"),
+                                    ),
+                            ),
+                    )
+                    // Right: TARGET CUPS QUEUE
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x71717a))
+                                    .child("TARGET CUPS QUEUE"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .when(self.cups_queues.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_1()
+                                                .p_2p5()
+                                                .rounded_lg()
+                                                .bg(rgb(0xf8f8f6))
+                                                .border_1()
+                                                .border_color(rgb(0xe4e4e0))
+                                                .text_xs()
+                                                .text_color(rgb(0x71717a))
+                                                .child("No CUPS queues found. Configure one in Overview."),
+                                        )
+                                    })
+                                    .children(self.cups_queues.iter().map(|q| {
+                                        let selected =
+                                            self.selected_queue.as_deref() == Some(q.name.as_str());
+                                        let name = q.name.clone();
+                                        let conn = if q.is_wireless { "Wi-Fi" } else { "USB" };
+                                        let state = if q.accepting { "Ready" } else { "Paused" };
+                                        let dot = if q.accepting {
+                                            rgb(0x16a34a)
+                                        } else {
+                                            rgb(0xc27803)
+                                        };
+                                        let sub_color = if !q.accepting {
+                                            rgb(0xb45309)
+                                        } else if q.is_wireless {
+                                            rgb(0x0284c7)
+                                        } else {
+                                            rgb(0x52525b)
+                                        };
+
+                                        div()
+                                            .id(SharedString::from(format!("q-{}", q.name)))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p_2p5()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .bg(if selected {
+                                                rgb(0xffffff)
+                                            } else {
+                                                rgb(0xf8f8f6)
+                                            })
+                                            .when(selected, |d| {
+                                                d.border_2().border_color(rgb(0x165b31))
+                                            })
+                                            .when(!selected, |d| {
+                                                d.border_1()
+                                                    .border_color(rgb(0xe4e4e0))
+                                                    .hover(|s| s.bg(rgb(0xf2f2ef)))
+                                            })
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.selected_queue = Some(name.clone());
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(0x18181b))
+                                                            .overflow_hidden()
+                                                            .child(q.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w(px(7.0))
+                                                            .h(px(7.0))
+                                                            .rounded_full()
+                                                            .bg(dot),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .mt_0p5()
+                                                    .text_xs()
+                                                    .text_color(sub_color)
+                                                    .child(format!("{conn} • {state}")),
+                                            )
+                                    })),
+                            ),
+                    ),
+            )
+            // Middle Split: File Preview (left) + Print Settings (right)
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .items_start()
+                    // Left: File Preview Card
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p_4()
+                            .rounded_xl()
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(0xe4e4e0))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
                             .child(
                                 div()
                                     .flex()
@@ -1080,281 +1407,520 @@ impl PrintStudioApp {
                                     .justify_between()
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(rgb(0x94a3b8))
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
                                             .child(
-                                                path_for_open
-                                                    .file_name()
-                                                    .and_then(|n| n.to_str())
-                                                    .unwrap_or("Selected file")
-                                                    .to_string(),
-                                            ),
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0x18181b))
+                                                    .child("File Preview"),
+                                            )
+                                            .when(self.selected_file.is_some(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xefece6))
+                                                        .text_xs()
+                                                        .text_color(rgb(0x52525b))
+                                                        .child(file_name.clone()),
+                                                )
+                                            }),
                                     )
-                                    .child(
-                                        div()
-                                            .id("btn-open-print-file")
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded_md()
-                                            .bg(rgb(0x232836))
-                                            .hover(|s| s.bg(rgb(0x2e3547)))
-                                            .text_xs()
-                                            .text_color(rgb(0x93c5fd))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                if let Err(e) = printer::open_with_system(
-                                                    &path_for_open.to_string_lossy(),
-                                                ) {
-                                                    app.set_status(e, StatusKind::Error);
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child("Open in Viewer"),
-                                    ),
+                                    .when_some(self.selected_file.clone(), |d, path_for_open| {
+                                        d.child(
+                                            div()
+                                                .id("btn-open-print-file")
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_md()
+                                                .bg(rgb(0xffffff))
+                                                .border_1()
+                                                .border_color(rgb(0xd4d4d0))
+                                                .hover(|s| s.bg(rgb(0xf4f4f1)))
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(rgb(0x18181b))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    if let Err(e) = printer::open_with_system(
+                                                        &path_for_open.to_string_lossy(),
+                                                    ) {
+                                                        app.set_status(e, StatusKind::Error);
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                                .child("Open in Viewer"),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
                                     .w_full()
-                                    .rounded_md()
-                                    .bg(rgb(0x0b0e14))
+                                    .min_h(px(340.0))
+                                    .rounded_lg()
+                                    .bg(rgb(0xf3f3f0))
                                     .border_1()
-                                    .border_color(rgb(0x252b3b))
-                                    .p_2()
-                                    .child(if self.is_loading_preview {
+                                    .border_color(rgb(0xe6e6e2))
+                                    .p_4()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_2p5()
+                                    .child(if self.selected_file.is_none() {
                                         div()
-                                            .h(px(120.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
                                             .text_xs()
-                                            .text_color(rgb(0x94a3b8))
+                                            .text_color(rgb(0x71717a))
+                                            .child("Select a PDF, Office document, image, or text file to preview here.")
+                                            .into_any_element()
+                                    } else if self.is_loading_preview {
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0x71717a))
                                             .child("Generating preview...")
                                             .into_any_element()
                                     } else {
                                         match &self.print_preview {
-                                            Some(PrintPreview::Image(img_path)) => img(
-                                                img_path.clone(),
-                                            )
-                                            .max_h(px(280.0))
-                                            .w_full()
-                                            .object_fit(ObjectFit::Contain)
-                                            .into_any_element(),
-                                            Some(PrintPreview::Text(snippet)) => div()
+                                            Some(PrintPreview::Image(img_path)) => div()
                                                 .p_2()
+                                                .rounded_md()
+                                                .bg(rgb(0xffffff))
+                                                .border_1()
+                                                .border_color(rgb(0xdcdcd6))
+                                                .shadow_sm()
+                                                .child(
+                                                    img(img_path.clone())
+                                                        .max_h(px(300.0))
+                                                        .max_w(px(460.0))
+                                                        .object_fit(ObjectFit::Contain),
+                                                )
+                                                .into_any_element(),
+                                            Some(PrintPreview::Text(snippet)) => div()
+                                                .w_full()
+                                                .p_3()
+                                                .rounded_md()
+                                                .bg(rgb(0xffffff))
+                                                .border_1()
+                                                .border_color(rgb(0xdcdcd6))
                                                 .text_xs()
-                                                .text_color(rgb(0xe2e8f0))
+                                                .text_color(rgb(0x27272a))
                                                 .child(snippet.clone())
                                                 .into_any_element(),
                                             Some(PrintPreview::Unsupported(msg)) => div()
-                                                .py_4()
+                                                .p_4()
                                                 .text_xs()
-                                                .text_color(rgb(0x94a3b8))
+                                                .text_color(rgb(0x52525b))
                                                 .child(msg.clone())
                                                 .into_any_element(),
                                             None => div()
-                                                .py_4()
                                                 .text_xs()
-                                                .text_color(rgb(0x64748b))
+                                                .text_color(rgb(0x71717a))
                                                 .child("No preview available.")
                                                 .into_any_element(),
                                         }
+                                    })
+                                    .when(self.selected_file.is_some(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x71717a))
+                                                .child(format!(
+                                                    "{paper_display} • {}",
+                                                    if self.fit_to_page {
+                                                        "Fit to Page"
+                                                    } else {
+                                                        "Actual Size"
+                                                    }
+                                                )),
+                                        )
                                     }),
                             ),
-                    ),
-                )
-            })
-            .child(
-                card("Print Settings").child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        // Copies + Fit to page
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(div().text_xs().text_color(rgb(0x94a3b8)).child("Copies:"))
-                                        .child(
-                                            div()
-                                                .id("copies-dec")
-                                                .px_2()
-                                                .py_1()
-                                                .rounded_md()
-                                                .bg(rgb(0x232836))
-                                                .cursor_pointer()
-                                                .text_xs()
-                                                .text_color(rgb(0xf8fafc))
-                                                .on_click(cx.listener(|app, _, _, cx| {
-                                                    if app.copies > 1 {
-                                                        app.copies -= 1;
-                                                        cx.notify();
-                                                    }
-                                                }))
-                                                .child("-"),
-                                        )
-                                        .child(
-                                            div()
-                                                .px_2()
-                                                .text_sm()
-                                                .text_color(rgb(0xf8fafc))
-                                                .child(self.copies.to_string()),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("copies-inc")
-                                                .px_2()
-                                                .py_1()
-                                                .rounded_md()
-                                                .bg(rgb(0x232836))
-                                                .cursor_pointer()
-                                                .text_xs()
-                                                .text_color(rgb(0xf8fafc))
-                                                .on_click(cx.listener(|app, _, _, cx| {
-                                                    if app.copies < 99 {
-                                                        app.copies += 1;
-                                                        cx.notify();
-                                                    }
-                                                }))
-                                                .child("+"),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("toggle-fit")
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .bg(if self.fit_to_page {
-                                            rgb(0x123524)
-                                        } else {
-                                            rgb(0x232836)
-                                        })
-                                        .text_color(if self.fit_to_page {
-                                            rgb(0x4ade80)
-                                        } else {
-                                            rgb(0x94a3b8)
-                                        })
-                                        .on_click(cx.listener(|app, _, _, cx| {
-                                            app.fit_to_page = !app.fit_to_page;
-                                            cx.notify();
-                                        }))
-                                        .child(if self.fit_to_page {
-                                            "Fit to Page: ON"
-                                        } else {
-                                            "Fit to Page: OFF"
-                                        }),
-                                ),
-                        )
-                        // Paper size
-                        .child(option_row(
-                            "Paper:",
-                            &[("A4", "A4"), ("Letter", "Letter"), ("4x6", "4x6 Photo")],
-                            self.paper_size,
-                            cx,
-                            |app, val| app.paper_size = val,
-                        ))
-                        // Color mode
-                        .child(option_row(
-                            "Color:",
-                            &[("RGB", "Color"), ("Gray", "Grayscale")],
-                            self.color_mode,
-                            cx,
-                            |app, val| app.color_mode = val,
-                        ))
-                        // Quality
-                        .child(option_row(
-                            "Quality:",
-                            &[("3", "Draft"), ("4", "Normal"), ("5", "High")],
-                            self.quality,
-                            cx,
-                            |app, val| app.quality = val,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .pt_1()
-                                .child(
-                                    div()
-                                        .id("btn-print-now")
-                                        .px_5()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(rgb(0x16a34a))
-                                        .hover(|s| s.bg(rgb(0x15803d)))
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0xffffff))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|app, _, _, cx| {
-                                            app.submit_print(cx);
-                                        }))
-                                        .child(if self.is_printing {
-                                            "Sending Print Job..."
-                                        } else {
-                                            "Print Wirelessly"
-                                        }),
-                                ),
-                        ),
-                ),
-            )
-            .child(
-                card("Active Print Jobs").child(
-                    if self.active_jobs.is_empty() {
+                    )
+                    // Right: Print Settings Card
+                    .child(
                         div()
+                            .w(px(350.0))
+                            .p_4()
+                            .rounded_xl()
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(0xe4e4e0))
+                            .flex()
+                            .flex_col()
+                            .gap_3p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0x18181b))
+                                                    .child("Print Settings"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(0x71717a))
+                                                    .child("Configure paper, color, and spooler quality"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(rgb(0xefece6))
+                                            .text_xs()
+                                            .text_color(rgb(0x52525b))
+                                            .child("CUPS IPP"),
+                                    ),
+                            )
+                            // Copies stepper
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(0x27272a))
+                                            .child("Copies"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .rounded_md()
+                                            .bg(rgb(0xf8f8f6))
+                                            .border_1()
+                                            .border_color(rgb(0xd4d4d0))
+                                            .child(
+                                                div()
+                                                    .id("copies-dec")
+                                                    .px_2p5()
+                                                    .py_1()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(rgb(0xeeeeea)))
+                                                    .text_sm()
+                                                    .text_color(rgb(0x18181b))
+                                                    .on_click(cx.listener(|app, _, _, cx| {
+                                                        if app.copies > 1 {
+                                                            app.copies -= 1;
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child("−"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_3()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(rgb(0x18181b))
+                                                    .child(self.copies.to_string()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("copies-inc")
+                                                    .px_2p5()
+                                                    .py_1()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(rgb(0xeeeeea)))
+                                                    .text_sm()
+                                                    .text_color(rgb(0x18181b))
+                                                    .on_click(cx.listener(|app, _, _, cx| {
+                                                        if app.copies < 99 {
+                                                            app.copies += 1;
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child("+"),
+                                            ),
+                                    ),
+                            )
+                            // Paper Size dropdown
+                            .child(self.render_select_row(
+                                "paper",
+                                "Paper Size",
+                                &[
+                                    ("A4", "A4 (210 × 297 mm)"),
+                                    ("Letter", "Letter (8.5 × 11 in)"),
+                                    ("4x6", "4×6 Photo"),
+                                ],
+                                self.paper_size,
+                                cx,
+                                |app, val| app.paper_size = val,
+                            ))
+                            // Color Mode dropdown
+                            .child(self.render_select_row(
+                                "color",
+                                "Color Mode",
+                                &[("RGB", "Color"), ("Gray", "Grayscale")],
+                                self.color_mode,
+                                cx,
+                                |app, val| app.color_mode = val,
+                            ))
+                            // Print Quality dropdown
+                            .child(self.render_select_row(
+                                "quality",
+                                "Print Quality",
+                                &[("3", "Draft"), ("4", "Normal"), ("5", "High")],
+                                self.quality,
+                                cx,
+                                |app, val| app.quality = val,
+                            ))
+                            // Fit to Page switch
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .pt_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(rgb(0x27272a))
+                                                    .child("Fit to Page"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(0x71717a))
+                                                    .child("Scale document within printable margins"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("toggle-fit")
+                                            .w(px(40.0))
+                                            .h(px(22.0))
+                                            .rounded_full()
+                                            .p_0p5()
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .when(self.fit_to_page, |d| {
+                                                d.justify_end().bg(rgb(0x165b31))
+                                            })
+                                            .when(!self.fit_to_page, |d| {
+                                                d.justify_start().bg(rgb(0xd4d4d8))
+                                            })
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.fit_to_page = !app.fit_to_page;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .w(px(18.0))
+                                                    .h(px(18.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(0xffffff)),
+                                            ),
+                                    ),
+                            )
+                            .child(div().h(px(1.0)).w_full().bg(rgb(0xe4e4e0)))
+                            // Primary Print Wirelessly button
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .id("btn-print-now")
+                                            .w_full()
+                                            .py_2p5()
+                                            .rounded_lg()
+                                            .bg(rgb(0x165b31))
+                                            .hover(|s| s.bg(rgb(0x104726)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0xffffff))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.submit_print(cx);
+                                            }))
+                                            .child(if self.is_printing {
+                                                "Sending Print Job..."
+                                            } else {
+                                                "Print Wirelessly"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0x71717a))
+                                            .child(format!("Target: {target_queue} ({target_ip})")),
+                                    ),
+                            ),
+                    ),
+            )
+            // Bottom: Active Print Jobs Table
+            .child(
+                div()
+                    .rounded_xl()
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0xe4e4e0))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_4()
+                            .py_3()
+                            .border_b_1()
+                            .border_color(rgb(0xe4e4e0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0x18181b))
+                                            .child("Active Print Jobs"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(rgb(0xeeeeea))
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(0x52525b))
+                                            .child(self.active_jobs.len().to_string()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x71717a))
+                                    .child("CUPS Spooler Queue"),
+                            ),
+                    )
+                    .child(if self.active_jobs.is_empty() {
+                        div()
+                            .px_4()
+                            .py_5()
                             .text_xs()
-                            .text_color(rgb(0x94a3b8))
+                            .text_color(rgb(0x71717a))
                             .child("No active print jobs in queue.")
                             .into_any_element()
                     } else {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .px_4()
+                                    .py_2()
+                                    .bg(rgb(0xf8f8f6))
+                                    .border_b_1()
+                                    .border_color(rgb(0xe4e4e0))
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(0x71717a))
+                                    .child(div().w(px(180.0)).child("Job ID"))
+                                    .child(div().w(px(120.0)).child("Owner"))
+                                    .child(div().w(px(90.0)).child("Size"))
+                                    .child(div().flex_1().child("Submitted"))
+                                    .child(div().w(px(72.0)).text_right().child("Action")),
+                            )
                             .children(self.active_jobs.iter().map(|job| {
                                 let job_id = job.id.clone();
                                 div()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(rgb(0x12151c))
+                                    .px_4()
+                                    .py_2p5()
+                                    .border_b_1()
+                                    .border_color(rgb(0xf0f0ec))
+                                    .text_xs()
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(rgb(0xe2e8f0))
-                                            .child(job.raw_line.clone()),
+                                            .w(px(180.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(0x18181b))
+                                            .child(job.id.clone()),
                                     )
                                     .child(
                                         div()
-                                            .id(SharedString::from(format!("cancel-{}", job.id)))
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded_md()
-                                            .bg(rgb(0x7f1d1d))
-                                            .hover(|s| s.bg(rgb(0x991b1b)))
-                                            .text_xs()
-                                            .text_color(rgb(0xfecaca))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.cancel_job(job_id.clone(), cx);
-                                            }))
-                                            .child("Cancel"),
+                                            .w(px(120.0))
+                                            .text_color(rgb(0x52525b))
+                                            .child(job.owner.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(90.0))
+                                            .text_color(rgb(0x52525b))
+                                            .child(job.size_display.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_color(rgb(0x52525b))
+                                            .child(job.submitted.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(72.0))
+                                            .flex()
+                                            .justify_end()
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "cancel-{}",
+                                                        job.id
+                                                    )))
+                                                    .px_2p5()
+                                                    .py_1()
+                                                    .rounded_md()
+                                                    .bg(rgb(0xfee2e2))
+                                                    .hover(|s| s.bg(rgb(0xfecaca)))
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(rgb(0xb91c1c))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                                        app.cancel_job(job_id.clone(), cx);
+                                                    }))
+                                                    .child("Cancel"),
+                                            ),
                                     )
                             }))
                             .into_any_element()
-                    },
-                ),
+                    }),
             )
     }
 
@@ -1384,15 +1950,15 @@ impl PrintStudioApp {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(0x94a3b8))
+                                                .text_color(rgb(0x52525b))
                                                 .child("SANE Device:"),
                                         )
                                         .when(self.scanners.is_empty(), |d| {
                                             d.child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(rgb(0xfbbf24))
-                                                    .child("No SANE device found. Use ScanGear MP2 below for Wi-Fi scanning."),
+                                                    .text_color(rgb(0xb45309))
+                                                    .child("No SANE device found. Use ScanGear MP2 below for Canon Wi-Fi scanning."),
                                             )
                                         })
                                         .children(self.scanners.iter().map(|s| {
@@ -1401,16 +1967,23 @@ impl PrintStudioApp {
                                             let dev = s.device_id.clone();
                                             div()
                                                 .id(SharedString::from(format!("sc-{}", s.device_id)))
-                                                .p_2()
-                                                .rounded_md()
+                                                .p_2p5()
+                                                .rounded_lg()
                                                 .cursor_pointer()
                                                 .bg(if selected {
-                                                    rgb(0x1d4ed8)
+                                                    rgb(0xffffff)
                                                 } else {
-                                                    rgb(0x12151c)
+                                                    rgb(0xf8f8f6)
+                                                })
+                                                .when(selected, |d| {
+                                                    d.border_2().border_color(rgb(0x165b31))
+                                                })
+                                                .when(!selected, |d| {
+                                                    d.border_1().border_color(rgb(0xe4e4e0))
                                                 })
                                                 .text_xs()
-                                                .text_color(rgb(0xf1f5f9))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(rgb(0x18181b))
                                                 .on_click(cx.listener(move |app, _, _, cx| {
                                                     app.selected_scanner = Some(dev.clone());
                                                     cx.notify();
@@ -1424,7 +1997,7 @@ impl PrintStudioApp {
                                         .flex()
                                         .items_center()
                                         .gap_2()
-                                        .child(div().text_xs().text_color(rgb(0x94a3b8)).child("DPI:"))
+                                        .child(div().text_xs().text_color(rgb(0x52525b)).child("DPI:"))
                                         .children([75_u32, 150, 300, 600].into_iter().map(|dpi| {
                                             let active = self.scan_dpi == dpi;
                                             div()
@@ -1434,12 +2007,17 @@ impl PrintStudioApp {
                                                 .rounded_md()
                                                 .cursor_pointer()
                                                 .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
                                                 .bg(if active {
-                                                    rgb(0x2563eb)
+                                                    rgb(0x165b31)
                                                 } else {
-                                                    rgb(0x1e222d)
+                                                    rgb(0xf4f4f1)
                                                 })
-                                                .text_color(rgb(0xf8fafc))
+                                                .text_color(if active {
+                                                    rgb(0xffffff)
+                                                } else {
+                                                    rgb(0x27272a)
+                                                })
                                                 .on_click(cx.listener(move |app, _, _, cx| {
                                                     app.scan_dpi = dpi;
                                                     cx.notify();
@@ -1469,13 +2047,19 @@ impl PrintStudioApp {
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .p_2()
-                                        .rounded_md()
-                                        .bg(rgb(0x12151c))
+                                        .gap_2()
+                                        .p_2p5()
+                                        .rounded_lg()
+                                        .bg(rgb(0xf8f8f6))
+                                        .border_1()
+                                        .border_color(rgb(0xe4e4e0))
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
                                                 .text_xs()
-                                                .text_color(rgb(0xcbd5e1))
+                                                .text_color(rgb(0x52525b))
                                                 .child(format!(
                                                     "Save to: {}",
                                                     self.scan_output_dir.display()
@@ -1484,12 +2068,16 @@ impl PrintStudioApp {
                                         .child(
                                             div()
                                                 .id("btn-scan-folder")
-                                                .px_2()
+                                                .flex_shrink_0()
+                                                .px_2p5()
                                                 .py_1()
                                                 .rounded_md()
-                                                .bg(rgb(0x232836))
+                                                .bg(rgb(0xffffff))
+                                                .border_1()
+                                                .border_color(rgb(0xd4d4d0))
+                                                .hover(|s| s.bg(rgb(0xf4f4f1)))
                                                 .text_xs()
-                                                .text_color(rgb(0x93c5fd))
+                                                .text_color(rgb(0x18181b))
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(|app, _, _, cx| {
                                                     app.pick_scan_folder(cx);
@@ -1501,10 +2089,10 @@ impl PrintStudioApp {
                                     div()
                                         .id("btn-scan-now")
                                         .w_full()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(rgb(0x2563eb))
-                                        .hover(|s| s.bg(rgb(0x1d4ed8)))
+                                        .py_2p5()
+                                        .rounded_lg()
+                                        .bg(rgb(0x165b31))
+                                        .hover(|s| s.bg(rgb(0x104726)))
                                         .text_sm()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(rgb(0xffffff))
@@ -1526,10 +2114,13 @@ impl PrintStudioApp {
                                             .w_full()
                                             .py_1p5()
                                             .rounded_md()
-                                            .bg(rgb(0x232836))
-                                            .hover(|s| s.bg(rgb(0x2e3547)))
+                                            .bg(rgb(0xffffff))
+                                            .border_1()
+                                            .border_color(rgb(0xd4d4d0))
+                                            .hover(|s| s.bg(rgb(0xf4f4f1)))
                                             .text_xs()
-                                            .text_color(rgb(0x93c5fd))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(0x18181b))
                                             .text_center()
                                             .cursor_pointer()
                                             .on_click(cx.listener(|app, _, _, cx| {
@@ -1560,8 +2151,11 @@ impl PrintStudioApp {
                                     div()
                                         .h(px(360.0))
                                         .w_full()
-                                        .rounded_md()
-                                        .bg(rgb(0x0d1017))
+                                        .rounded_lg()
+                                        .bg(rgb(0xf3f3f0))
+                                        .border_1()
+                                        .border_color(rgb(0xe6e6e2))
+                                        .p_3()
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -1580,7 +2174,7 @@ impl PrintStudioApp {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(0x94a3b8))
+                                                .text_color(rgb(0x71717a))
                                                 .child(path_str.clone()),
                                         )
                                         .child(
@@ -1593,9 +2187,12 @@ impl PrintStudioApp {
                                                         .px_3()
                                                         .py_1()
                                                         .rounded_md()
-                                                        .bg(rgb(0x232836))
+                                                        .bg(rgb(0xffffff))
+                                                        .border_1()
+                                                        .border_color(rgb(0xd4d4d0))
+                                                        .hover(|s| s.bg(rgb(0xf4f4f1)))
                                                         .text_xs()
-                                                        .text_color(rgb(0xf8fafc))
+                                                        .text_color(rgb(0x18181b))
                                                         .cursor_pointer()
                                                         .on_click(cx.listener(move |app, _, _, cx| {
                                                             if let Err(e) =
@@ -1613,9 +2210,12 @@ impl PrintStudioApp {
                                                         .px_3()
                                                         .py_1()
                                                         .rounded_md()
-                                                        .bg(rgb(0x232836))
+                                                        .bg(rgb(0xffffff))
+                                                        .border_1()
+                                                        .border_color(rgb(0xd4d4d0))
+                                                        .hover(|s| s.bg(rgb(0xf4f4f1)))
                                                         .text_xs()
-                                                        .text_color(rgb(0x93c5fd))
+                                                        .text_color(rgb(0x18181b))
                                                         .cursor_pointer()
                                                         .on_click(cx.listener(move |app, _, _, cx| {
                                                             if let Err(e) =
@@ -1633,11 +2233,15 @@ impl PrintStudioApp {
                         } else {
                             div()
                                 .h(px(360.0))
+                                .rounded_lg()
+                                .bg(rgb(0xf3f3f0))
+                                .border_1()
+                                .border_color(rgb(0xe6e6e2))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_sm()
-                                .text_color(rgb(0x64748b))
+                                .text_color(rgb(0x71717a))
                                 .child("Scanned documents will preview here.")
                                 .into_any_element()
                         },
@@ -1671,7 +2275,7 @@ impl PrintStudioApp {
             .right(px(4.0))
             .w(px(6.0))
             .rounded_full()
-            .bg(rgb(0x181c26))
+            .bg(rgb(0xe8e8e4))
             .cursor_pointer()
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -1691,26 +2295,41 @@ impl PrintStudioApp {
                     .w(px(6.0))
                     .h(px(thumb_h))
                     .rounded_full()
-                    .bg(rgb(0x475569)),
+                    .bg(rgb(0xb4b4ae)),
             )
             .into_any_element()
     }
 
     fn render_footer(&self) -> impl IntoElement {
         let color = match self.status_kind {
-            StatusKind::Info => rgb(0x94a3b8),
-            StatusKind::Success => rgb(0x4ade80),
-            StatusKind::Error => rgb(0xf87171),
+            StatusKind::Info => rgb(0x52525b),
+            StatusKind::Success => rgb(0x186a3b),
+            StatusKind::Error => rgb(0xb91c1c),
         };
+        let right_text = match self.tab {
+            ActiveTab::Print => self
+                .selected_file
+                .as_ref()
+                .map(|p| format!("Selected file: {}", p.display()))
+                .unwrap_or_default(),
+            ActiveTab::Scan => format!("Scan folder: {}", self.scan_output_dir.display()),
+            ActiveTab::Overview => String::new(),
+        };
+
         div()
+            .flex()
+            .items_center()
+            .justify_between()
             .px_5()
             .py_2()
-            .bg(rgb(0x13161e))
+            .bg(rgb(0xffffff))
             .border_t_1()
-            .border_color(rgb(0x262b38))
+            .border_color(rgb(0xe4e4e0))
             .text_xs()
-            .text_color(color)
-            .child(self.status_message.clone())
+            .child(div().text_color(color).child(self.status_message.clone()))
+            .when(!right_text.is_empty(), |d| {
+                d.child(div().text_color(rgb(0x71717a)).child(right_text))
+            })
     }
 }
 
@@ -1726,8 +2345,8 @@ impl Render for PrintStudioApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(0x0f1117))
-            .text_color(rgb(0xf8fafc))
+            .bg(rgb(0xf7f7f5))
+            .text_color(rgb(0x18181b))
             .child(self.render_header(cx))
             .child(
                 div()
@@ -1757,26 +2376,27 @@ fn card(title: &'static str) -> gpui::Div {
         .flex_col()
         .gap_3()
         .p_4()
-        .rounded_lg()
-        .bg(rgb(0x181c26))
+        .rounded_xl()
+        .bg(rgb(0xffffff))
         .border_1()
-        .border_color(rgb(0x262c3a))
+        .border_color(rgb(0xe4e4e0))
         .child(
             div()
                 .text_sm()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0xe2e8f0))
+                .text_color(rgb(0x18181b))
                 .child(title),
         )
 }
 
 fn pill(text: &'static str, bg: gpui::Rgba, fg: gpui::Rgba) -> gpui::Div {
     div()
-        .px_2()
+        .px_2p5()
         .py_0p5()
         .rounded_full()
         .bg(bg)
         .text_xs()
+        .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(fg)
         .child(text)
 }
@@ -1792,7 +2412,7 @@ fn option_row(
         .flex()
         .items_center()
         .gap_2()
-        .child(div().text_xs().text_color(rgb(0x94a3b8)).child(label))
+        .child(div().text_xs().text_color(rgb(0x52525b)).child(label))
         .children(options.iter().map(|&(val, display)| {
             let active = current == val;
             div()
@@ -1802,8 +2422,9 @@ fn option_row(
                 .rounded_md()
                 .cursor_pointer()
                 .text_xs()
-                .bg(if active { rgb(0x2563eb) } else { rgb(0x1e222d) })
-                .text_color(if active { rgb(0xffffff) } else { rgb(0xcbd5e1) })
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .bg(if active { rgb(0x165b31) } else { rgb(0xf4f4f1) })
+                .text_color(if active { rgb(0xffffff) } else { rgb(0x27272a) })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     on_select(app, val);
                     cx.notify();
@@ -1814,7 +2435,7 @@ fn option_row(
 
 fn main() {
     application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(980.0), px(680.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1140.0), px(860.0)), cx);
         let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
