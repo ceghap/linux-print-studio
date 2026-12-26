@@ -1,6 +1,6 @@
 [package]
 name = "canon-e470-studio"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 description = "Wireless print & scan desktop app for Canon PIXMA E470 built with Rust and GPUI"
@@ -18,6 +18,7 @@ depends = "cups, cups-client, avahi-daemon, avahi-utils, sane-utils, xdg-utils, 
 assets = [
     ["target/release/canon-e470-studio", "usr/bin/", "755"],
     ["assets/canon-e470-studio.desktop", "usr/share/applications/", "644"],
+    ["assets/canon-e470-studio.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["README.md", "usr/share/doc/canon-e470-studio/README.md", "644"],
 ]
 
@@ -25,6 +26,7 @@ assets = [
 assets = [
     { source = "target/release/canon-e470-studio", dest = "/usr/bin/canon-e470-studio", mode = "755" },
     { source = "assets/canon-e470-studio.desktop", dest = "/usr/share/applications/canon-e470-studio.desktop", mode = "644" },
+    { source = "assets/canon-e470-studio.svg", dest = "/usr/share/icons/hicolor/scalable/apps/canon-e470-studio.svg", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/canon-e470-studio/README.md", mode = "644" },
 ]
 

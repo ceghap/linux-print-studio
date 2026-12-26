@@ -26,9 +26,10 @@ Works on **any Linux distribution** (Arch/CachyOS, Ubuntu/Debian, Fedora, openSU
 
 ### Option 1: Prebuilt Packages (Recommended)
 Download the latest release from the **Releases** page:
+- **Any Linux distro (AppImage)**: download `.AppImage`, run `chmod +x canon-e470-studio-*.AppImage && ./canon-e470-studio-*.AppImage` (run `./scripts/install-deps.sh` if CUPS/Avahi/SANE aren't installed yet)
 - **Ubuntu / Debian / Mint / Pop!\_OS**: install the `.deb` package (`sudo apt install ./canon-e470-studio_*.deb`)
 - **Fedora / RHEL / openSUSE**: install the `.rpm` package (`sudo dnf install ./canon-e470-studio-*.rpm`)
-- **Other Linux / Arch / CachyOS**: extract the `.tar.gz` archive, run `./scripts/install-deps.sh` for system tools, and launch `./canon-e470-studio`.
+- **Arch / CachyOS / Tarball**: extract the `.tar.gz` archive, run `./scripts/install-deps.sh` for system tools, and launch `./canon-e470-studio`.
 
 ### Option 2: Build from Source
 
